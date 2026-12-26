@@ -1,0 +1,5 @@
+import { solve } from '../src/engine'; import { sample } from './fuzz'; import type { Ring } from '../src/engine/geom';
+const T: [string, Ring, number][] = [['60x80', [[0,0],[60,0],[60,80],[0,80]], 16], ['skew', [[0,0],[48,-4],[62,30],[40,70],[8,52]], 12], ['L', [[0,0],[90,0],[90,45],[45,45],[45,110],[0,110]], 20], ['soi', [[0,0],[30,0],[32,42],[-2,40]], 6], ['big', [[0,0],[150,0],[170,120],[20,140]], 30]];
+for (let k = 0; k < 2; k++) for (const [n, p, w] of T) for (const use of ['condo','office'] as const) { const r = solve({ pts: p, edges: p.map((_, i) => ({ kind: i ? 'neighbour' : 'road', width: i ? 0 : w })), use, unitSize: 35 });
+  if (k) { console.log(n, use, r.area, r.ms.toFixed(0) + 'ms', 'cap', r.maxGfa); for (const d of r.designs) console.log('   ', d.name.padEnd(24), 'gfa', d.gfa.toFixed(0), 'far', d.far.toFixed(2), 'fl', d.floors, 'h', d.height.toFixed(1), 'cov', (d.coverage * 100).toFixed(0) + '%', 'units', d.units, 'cars', d.cars, d.limit.rule, d.limit.why.slice(0, 60)); for (const x of r.rejected) console.log('    x', x.name, x.why); } }
+void sample;
