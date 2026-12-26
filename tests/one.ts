@@ -1,0 +1,3 @@
+import { solve } from '../src/engine'; import type { Edge, Use } from '../src/engine/rules'; import type { Ring } from '../src/engine/geom';
+for (const a of process.argv.slice(2)) { const [w, d, row, use] = a.split(','); const p: Ring = [[0, 0], [+w, 0], [+w, +d], [0, +d]], r = solve({ pts: p, edges: p.map((_, i) => ({ kind: i ? 'neighbour' : 'road', width: i ? 0 : +row } as Edge)), use: use as Use, unitSize: use === 'hotel' ? 28 : 35 });
+  console.log(a, r.error ?? ''); for (const x of r.designs) console.log('  ', x.id, x.gfa.toFixed(0), x.floors, x.buildings.length, x.units, x.limit.why.slice(0, 50)); for (const x of r.rejected) console.log('   x', x.name, x.why); }

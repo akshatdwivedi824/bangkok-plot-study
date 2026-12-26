@@ -13,7 +13,12 @@ export interface Design {
 export interface Rejected { name: string; why: string }
 const LOW_TOP = HIGH.height - 0.08, LOW_GFA = HIGH.gfa - 20;
 
-const mk = (z0: number, z1: number, poly: MPoly): Floor => ({ z0, z1, poly, area: area(poly), parking: 0, label: '' });
+const mk = (z0: number, z1: number, poly: MPoly): Floor => ({ z0, z1, poly, area: Math.round(area(poly) * 10) / 10, parking: 0, label: '' }); // to 0.1 m², so every total is the sum of what is shown
+/** Shorten a floor along its longer side until it holds `target` m². */
+function shave(s: Site, p: MPoly, target: number): MPoly {
+  const u: Pt = [s.mainDir[1], -s.mainDir[0]], ext = (d: Pt) => { const v = p.flat().map(q => dot(q, d)); return [Math.min(...v), Math.max(...v)] as const; }, a = ext(s.mainDir), b = ext(u), d = a[1] - a[0] > b[1] - b[0] ? s.mainDir : u;
+  let [lo, hi] = d === u ? b : a; for (let i = 0; i < 14; i++) { const m = (lo + hi) / 2; if (area(inter(p, halfPlane(d, m))) > target) hi = m; else lo = m; } return open(inter(p, halfPlane(d, lo)), 5);
+}
 
 /** Fill parking from the ground up. More parking means less usable floor, so iterate to a fixed point. */
 function park(inp: Input, floors: Floor[], podium = 0): Building {
@@ -59,9 +64,18 @@ function siteOK(s: Site, inp: Input, foot: MPoly, k: Klass, gfa: number) {
   if (!foot.length) return false; const need = needOpen(s, inp, gfa) + 1; if (s.area - area(foot) < need) return false;
   return area(sitePlan(s, foot, k).green) >= need * Y9.plantingShare;
 }
+/** Quick estimate of BB44 cl.53: more than 1/8 of the outline faces the road within 20 m. The checker measures it properly. */
+function faces(s: Site, foot: MPoly): boolean {
+  let P = 0, F = 0, n = s.pts.length;
+  for (const r of foot) if (area([r]) > 0) r.forEach((p, i) => { const q = r[(i + 1) % r.length], L = Math.hypot(q[0] - p[0], q[1] - p[1]), u = unit(sub(q, p)); P += L;
+    F += L * Math.max(0, ...s.roads.map(e => { const a = s.pts[e], b = s.pts[(e + 1) % n], v = unit(sub(b, a)); if (dot(u, v) < .72) return 0; let c = 0; for (const t of [.1, .3, .5, .7, .9]) if (ptSeg([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t], a, b).d < 19.9) c++; return c / 5; })); });
+  return F > P / 8 * 1.015;
+}
+/** Faces the road, or stands 12 m or more back so that the forecourt route of cl.52(6) applies. */
+const fronts = (s: Site, q: MPoly) => faces(s, q) || s.roads.every(i => polySeg(q, s.pts[i], s.pts[(i + 1) % s.pts.length]).d > 12.02);
 /** Pull the back of the building in, making a garden, until open space and planting pass. */
-function trimRear(s: Site, inp: Input, r: MPoly, k: Klass, gfa: (f: MPoly) => number, minW: number, clean: (m: MPoly) => MPoly = m => m): MPoly {
-  const t = (f: MPoly) => siteOK(s, inp, f, k, gfa(f)); let best: MPoly = [];
+function trimRear(s: Site, inp: Input, r: MPoly, k: Klass, gfa: (f: MPoly) => number, minW: number, clean: (m: MPoly) => MPoly = m => m, front = true): MPoly {
+  const t = (f: MPoly) => siteOK(s, inp, f, k, gfa(f)) && (!front || parts(f).every(q => fronts(s, q))); let best: MPoly = [];
   const f0 = clean(open(r, minW)); if (t(f0)) return f0;
   const dirs: Pt[] = [s.mainDir, [s.mainDir[1], -s.mainDir[0]], [-s.mainDir[1], s.mainDir[0]]];
   for (const d of dirs) {
@@ -69,11 +83,11 @@ function trimRear(s: Site, inp: Input, r: MPoly, k: Klass, gfa: (f: MPoly) => nu
     for (let i = 0; i < 9; i++) { const m = (lo + hi) / 2, f = clean(open(inter(r, halfPlane(d, m)), minW)); if (t(f)) { got = f; lo = m; } else hi = m; }
     if (area(got) > area(best) * 1.08) best = got;
   }
-  return best;
+  return best.length || !front ? best : trimRear(s, inp, r, k, gfa, minW, clean, false);
 }
 const useCap = (s: Site, inp: Input) => {
   const st = s.station <= 500, w = s.access.side >= 12 ? s.access.row : 0;
-  return { gfa: inp.use === 'office' && !st && w < 16 ? 9998 : Infinity, rooms: inp.use === 'hotel' && !st && w < 12 ? 80 : Infinity };
+  return { gfa: inp.use === 'office' && !st && w < 16 ? 9995 : Infinity, rooms: inp.use === 'hotel' && !st && w < 12 ? 80 : Infinity };
 };
 /** Longest walls first: the directions a building would naturally line up with. */
 function angles(s: Site): Pt[] {
@@ -88,7 +102,7 @@ function bestRect(s: Site, m: MPoly, widths: number[], maxL: number, us: Pt[]): 
   let best: Rect | null = null, score = 0;
   for (const u0 of us) for (const u of [u0, [-u0[1], u0[0]] as Pt]) {
     const R = rot(m, u), [, y0, , y1] = bounds(R), d = rot([[s.mainDir]], u)[0][0];
-    for (const w of widths) { const st = Math.max(1.5, (y1 - y0 - w) / 14), n = Math.floor((y1 - y0 - w) / st); for (let i = 0; i <= n; i++) {
+    const fit = y1 - y0 - .02; for (const w of fit > Math.min(...widths) && fit < Math.max(...widths) ? [...widths, fit] : widths) { const st = Math.max(1.5, (y1 - y0 - w) / 14), n = Math.floor((y1 - y0 - w) / st); for (let i = 0; i <= n; i++) {
       const y = i === n ? y1 - w : y0 + i * st, run = longestRun(R, y + .001, y + w - .001); if (!run) continue;
       let [a, b] = run; if (b - a > maxL) { if (d[0] > .2) b = a + maxL; else if (d[0] < -.2) a = b - maxL; else { const c = (a + b) / 2; a = c - maxL / 2; b = c + maxL / 2; } }
       const A = (b - a) * w, near = ((a + b) / 2 * d[0] + (y + w / 2) * d[1]), sc = A - near * .4 + 1e5; if (A > 60 && b - a > 8 && sc > score) { score = sc; best = { u, x0: a + .002, x1: b - .002, y0: y + .002, y1: y + w - .002 }; }
@@ -105,10 +119,16 @@ function finish(s: Site, inp: Input, id: string, name: string, blurb: string, k:
 /** Remove floors from the top until the use limits are met. */
 function capUse(s: Site, inp: Input, blds: Floor[][]): { b: Building[]; hit: boolean } {
   const cap = useCap(s, inp); let hit = false;
+  const cut: { i: number; f: Floor }[] = [];
   for (;;) {
     const b = blds.filter(f => f.length).map(f => park(inp, f)), g = b.reduce((t, x) => t + x.gfa, 0), u = unitsFor(inp.use, g - b.reduce((t, x) => t + x.floors.reduce((q, f) => q + f.parking, 0), 0), inp.unitSize);
-    if (!b.length || (g <= cap.gfa && u <= cap.rooms)) return { b, hit }; hit = true;
-    blds.reduce((a, c) => c.length > a.length ? c : a).pop();
+    if (!b.length || (g <= cap.gfa && u <= cap.rooms)) {
+      const last = cut[cut.length - 1]; if (!last) return { b, hit };
+      const fits = (x: Building[]) => x.reduce((t, q) => t + q.gfa, 0) <= cap.gfa && unitsFor(inp.use, x.reduce((t, q) => t + q.gfa - q.floors.reduce((v, f) => v + f.parking, 0), 0), inp.unitSize) <= cap.rooms;
+      let best = b, lo = .25, hi = 1; for (let k = 0; k < 7; k++) { const m = (lo + hi) / 2, p = shave(s, last.f.poly, last.f.area * m), t = blds.map((f, i) => i === last.i && area(p) > 45 ? [...f, mk(last.f.z0, last.f.z1, p)] : f).filter(f => f.length).map(f => park(inp, f.map(q => ({ ...q })))); if (fits(t)) { lo = m; if (sumG(t) > sumG(best)) best = t; } else hi = m; }
+      return { b: best, hit };
+    }
+    hit = true; const i = blds.reduce((a, c, j) => c.length > blds[a].length ? j : a, 0); cut.push({ i, f: blds[i].pop()! });
   }
 }
 const lowLevels = (inp: Input) => { const U = USES[inp.use], z = [0, U.groundLow]; while (z[z.length - 1] + U.f2fLow <= LOW_TOP) z.push(z[z.length - 1] + U.f2fLow); return z; };
@@ -119,7 +139,7 @@ function lowStack(s: Site, inp: Input, foot: MPoly, minW: number): { f: Floor[];
   for (let i = 0; i + 1 < z.length; i++) {
     const r = region(s, z[i + 1], 'low'), p = area(diff(foot, r)) < 1e-4 ? foot : open(inter(f.length ? f[f.length - 1].poly : foot, r), Math.min(minW, 7)), a = area(p);
     if (a < 45 || (f.length && a < .3 * f[0].area)) { why = { rule: 'plane', why: 'The road is narrow, so the height plane stops the upper floors.' }; break; }
-    if (gfa + a > LOW_GFA) { why = { rule: 'klass', why: 'Stops at 10,000 m² in one building, where the high-rise law starts.' }; break; }
+    if (gfa + a > LOW_GFA) { const p2 = shave(s, p, LOW_GFA - gfa); if (area(p2) > Math.max(60, .25 * a)) f.push(mk(z[i], z[i + 1], p2)); why = { rule: 'klass', why: 'Stops at 10,000 m² in one building, where the high-rise law starts.' }; break; }
     f.push(mk(z[i], z[i + 1], p)); gfa += a;
   }
   return { f, why };
@@ -133,23 +153,23 @@ function forecourt(s: Site, r: MPoly): MPoly {
 }
 
 function lowCourt(s: Site, inp: Input, base: MPoly): Design {
-  const a = lowCourt1(s, inp, base, true); if (a.buildings.length < 2 && !a.split) return a; const b = lowCourt1(s, inp, base, false);
-  return b.ok && (!a.ok || b.gfa > a.gfa) ? b : a;
+  const a = lowCourt1(s, inp, base, 'shorten'); if (!a.split) return a;
+  const nF = lowLevels(inp).length - 1; return (area(base) * nF * .7 > 2.5 * LOW_GFA ? ['whole'] as const : ['whole', 'one'] as const).map(m => lowCourt1(s, inp, base, m)).reduce((a, b) => b.ok && (!a.ok || b.gfa > a.gfa) ? b : a, a);
 }
-function lowCourt1(s: Site, inp: Input, base: MPoly, shorten: boolean): Design & { split?: boolean } {
+function lowCourt1(s: Site, inp: Input, base: MPoly, mode: 'shorten' | 'whole' | 'one'): Design & { split?: boolean } {
   let split = false;
   const z = lowLevels(inp), nF = z.length - 1, w = minWidth(s);
-  const g = (f: MPoly) => area(f) * nF, foot0 = trimRear(s, inp, base, 'low', g, w, m => court(inp, m));
+  const g = (f: MPoly) => area(f) * nF, foot0 = trimRear(s, inp, base, 'low', g, w, m => court(inp, m), mode === 'one' || area(base) * nF * .7 < LOW_GFA);
   let blds: Floor[][] = [], why: Design['limit'] | undefined;
   for (const p of parts(foot0)) {
-    const k = Math.min(6, Math.max(1, Math.ceil(area(p) * nF / LOW_GFA))); let cut: MPoly[] = [p];
+    const k = mode === 'one' ? 1 : Math.min(6, Math.max(1, Math.ceil(area(p) * nF / LOW_GFA))); let cut: MPoly[] = [p];
     if (k > 1) { // slice at right angles to the road so that every building still faces it
       const u: Pt = [s.mainDir[1], -s.mainDir[0]], solid = p.filter((_, i) => i === 0), R = rot(solid, u), [x0, y0, x1, y1] = bounds(R); let t = x0; cut = [];
       const G = 6.2, tot = area(R); const upto = (x: number) => area(inter(R, [box(x0 - 1, y0 - 1, x, y1 + 1)]));
       for (let i = 1; i <= k; i++) { let a = t, b = x1; if (i < k) for (let j = 0; j < 14; j++) { const m = (a + b) / 2; if (upto(m) < tot * i / k) a = m; else b = m; }
         const piece = open(inter(solid, unrot([box(t, y0 - 1, i < k ? a - G / 2 : x1 + 1, y1 + 1)], u)), w); for (const q of parts(piece)) cut.push(court(inp, q)); t = a + G / 2; }
     }
-    if (k > 1) split = true; if (k > 1 && shorten) { // no deeper than its road front allows (1/8 of the outline), then thin until open space passes
+    if (k > 1) split = true; if (k > 1 && mode === 'shorten') { // no deeper than its road front allows (1/8 of the outline), then thin until open space passes
       const lim = (m: MPoly, q: number) => { const R = rot(m, [s.mainDir[1], -s.mainDir[0]]), [a, , b] = bounds(R), ps = m.flat().map(p => dot(p, s.mainDir)), lo = Math.min(...ps); return parts(open(inter(m, halfPlane(s.mainDir, lo + (b - a) * 2.85 * q)), w)); };
       const src = cut; cut = src.flatMap(m => lim(m, 1)); for (let q = .95; q > .3 && !siteOK(s, inp, cut.flat(), 'low', area(cut.flat()) * nF); q -= .05) cut = src.flatMap(m => lim(m, q));
     }
@@ -196,7 +216,7 @@ function walkUp(s: Site, inp: Input, base: MPoly): Design | null {
 }
 function shrinkBars(s: Site, bs: MPoly[], k: number): MPoly[] { const d = s.mainDir; return bs.map(b => { const ps = b.flat().map(p => dot(p, d)), lo = Math.min(...ps), hi = Math.max(...ps); return inter(b, halfPlane(d, lo + (hi - lo) * k)); }); }
 
-const highCap = (s: Site, inp: Input) => Math.min(Y9.far * s.area - 1, s.access.row >= HIGH.rowBig ? Infinity : HIGH.gfaBig - 1, useCap(s, inp).gfa);
+const highCap = (s: Site, inp: Input) => Math.min(Y9.far * s.area - 4, s.access.row >= HIGH.rowBig ? Infinity : HIGH.gfaBig - 1, useCap(s, inp).gfa);
 const capWhy = (s: Site, inp: Input): Design['limit'] => { const c = highCap(s, inp); return c === useCap(s, inp).gfa ? useWhy(inp) : c === HIGH.gfaBig - 1 ? { rule: 'klass', why: `Held to 30,000 m²: more needs an 18 m road, and this one is ${s.access.row} m.` } : { rule: 'far', why: 'The full 7 : 1 floor area is used.' }; };
 const MAXF = 52;
 
@@ -215,7 +235,7 @@ function tower(s: Site, inp: Input, slab: boolean): Design | string {
     const maxL = slab ? 78 : U.towerL, W = slab ? [U.depth, U.depth + 2, U.depth - 2, 14] : [...U.towerW, 15];
     let left = r; for (let t = 0; t < nT; t++) { const q = bestRect(s, left, W, maxL, us); if (!q) break; const p = rectPoly(q); if (area(p) < 170) break; rs.push(p); left = diff(left, offset(p, 14)); }
     if (!rs.length) { short = 'plane'; return; }
-    if (slab) { for (let t = 0; t < 12 && !siteOK(s, inp, rs.flat(), 'high', Math.min(cap, area(rs.flat()) * N)); t++) rs = rs.map(b => squeeze(b, .92)); if (!siteOK(s, inp, rs.flat(), 'high', Math.min(cap, area(rs.flat()) * N))) return; }
+    if (slab) { for (let t = 0; t < 14 && !(siteOK(s, inp, rs.flat(), 'high', Math.min(cap, area(rs.flat()) * N)) && rs.every(q => fronts(s, q))); t++) rs = rs.map(b => t < 13 && !fronts(s, b) ? shorten(s, b, .94) : squeeze(b, .94)); if (!siteOK(s, inp, rs.flat(), 'high', Math.min(cap, area(rs.flat()) * N))) return; }
     const A = area(rs.flat()), P = slab ? 0 : area(pod) * np, tot = P + A * N, k = tot > cap ? (cap - P) / (A * N) : 1;
     if (Math.min(tot, cap) > (best?.gfa ?? 0) * 1.004 || (best && Math.min(tot, cap) > best.gfa * .999 && N < best.n)) best = { gfa: Math.min(tot, cap), n: N, np, rs: k < 1 ? rs.map(b => squeeze(b, k)) : rs, ex: k };
     if (tot >= cap) return 'stop';
@@ -230,6 +250,8 @@ function tower(s: Site, inp: Input, slab: boolean): Design | string {
   const full = best.gfa >= cap - 5, why = full ? capWhy(s, inp) : n >= MAXF - 1 ? { rule: 'plane' as RuleId, why: 'Reached our 52-storey limit for a concept tower.' } : { rule: 'plane' as RuleId, why: 'Higher floors would be cut by the height plane, so extra height stops paying.' };
   return finish(s, inp, slab ? 'slab' : 'tower', slab ? (rs.length > 1 ? 'Slab towers' : 'Slab tower') : rs.length > 1 ? `${rs.length === 2 ? 'Twin' : 'Three'} towers on podium` : 'Tower on podium', slab ? 'Slim tower straight from the ground. Small footprint, largest garden.' : 'Parking in the podium, a compact tower above. Best views, most height.', 'high', blds, why);
 }
+/** Pull the far end of a rectangle towards the road. */
+const shorten = (s: Site, b: MPoly, k: number): MPoly => { const v = b.flat().map(p => dot(p, s.mainDir)), lo = Math.min(...v), hi = Math.max(...v), c = inter(b, halfPlane(s.mainDir, lo + (hi - lo) * k)); return c[0]?.length === 4 ? c : squeeze(b, k); };
 function squeeze(b: MPoly, k: number): MPoly { // shorten a rectangle along its long side
   const r = b[0], a = sub(r[1], r[0]), c = sub(r[3], r[0]), L = Math.hypot(...a) >= Math.hypot(...c), m = (p: Pt, q: Pt): Pt => [p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k];
   return L ? [[r[0], m(r[0], r[1]), m(r[3], r[2]), r[3]]] : [[r[0], r[1], m(r[1], r[2]), m(r[0], r[3])]];
@@ -250,7 +272,8 @@ function stepped(s: Site, inp: Input): Design | string {
 
 export function design(s: Site, inp: Input): { designs: Design[]; rejected: Rejected[] } {
   const out: Design[] = [], rejected: Rejected[] = [], fail = (d: Design) => { const c = d.checks.find(c => !c.ok); rejected.push({ name: d.name, why: c?.id === 'parking' ? 'The parking it would need takes up the whole building.' : c ? `Fails “${c.id}”: needs ${c.need}, has ${c.got}.` : 'Nothing buildable is left after setbacks.' }); };
-  const add = (name: string, d: Design | string | null) => { if (!d) rejected.push({ name, why: 'No usable block fits inside the setbacks.' }); else if (typeof d === 'string') rejected.push({ name, why: d }); else if (d.ok) out.push(d); else fail(d); };
+  const thin = (d: Design) => inp.use === 'office' ? (d.usable < 150 ? 'it would hold under 150 m² of office' : '') : d.units < 4 ? `it would hold ${d.units === 0 ? 'no' : 'only ' + d.units} ${d.units === 1 ? USES[inp.use].unit.slice(0, -1) : USES[inp.use].unit}` : d.parking > d.gfa / 2 ? 'parking would fill more than half of it' : '';
+  const add = (name: string, d: Design | string | null) => { if (d && typeof d !== 'string' && d.ok && thin(d)) rejected.push({ name: d.name, why: `Legal, but not worth building: ${thin(d)}.` }); else if (!d) rejected.push({ name, why: 'No usable block fits inside the setbacks.' }); else if (typeof d === 'string') rejected.push({ name, why: d }); else if (d.ok) out.push(d); else fail(d); };
   if (!s.roads.length) return { designs: [], rejected: [{ name: 'All designs', why: 'No side of the plot faces a public road.' }] };
   if (highAllowed(s)) {
     for (const [n, f] of [['Tower on podium', () => tower(s, inp, false)], ['Slab tower', () => tower(s, inp, true)], ['Stepped block', () => stepped(s, inp)]] as const) {

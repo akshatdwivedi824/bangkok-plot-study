@@ -1,5 +1,5 @@
-import { dist, dot, ptSeg, ringArea, segX, sub, unit, type Pt, type Ring } from './engine/geom';
-import type { Edge } from './engine/rules';
+import { bounds, dot, ptSeg, ringArea, sub, unit, type Pt, type Ring } from './engine/geom';
+import type { Edge } from './engine/rules'; import type { Street } from './engine';
 export interface Road { k: string; n: string; t: string; w: number; m: number; b: number; p: number; l: number; o: number; c: number[] }
 export interface SiteData { origin: Pt; zone: number[]; b: [number, number, number[]][]; roads: Road[]; water: { n: string; line: number; c: number[] }[]; green: number[][]; rail: { k: string; n: string; b: number; u: number; c: number[] }[]; plat: number[][]; st: [string, string, number, number][] }
 export const pairs = (c: number[], k = 1): Ring => { const o: Ring = []; for (let i = 0; i < c.length; i += 2) o.push([c[i] * k, c[i + 1] * k]); return o; };
@@ -7,12 +7,17 @@ export const PUBLIC = new Set(['trunk', 'primary', 'secondary', 'tertiary', 'res
 
 /** Vibhavadi is mapped as parallel carriageways; the full road reserve measures about 60 m across them. */
 export const rowOf = (r: Road) => r.n === 'Vibhavadi Rangsit Road' ? 60 : Math.max(3, r.w);
+let streets: { r: Road; line: Ring; bb: readonly [number, number, number, number] }[] = [];
 let segs: { a: Pt; b: Pt; r: Road }[] = [], canals: { a: Pt; b: Pt; n: string }[] = [];
 export async function load(): Promise<SiteData> {
   let d: SiteData | null = null;
   for (let i = 0; i < 3 && !d; i++) try { const r = await fetch('/data/site.json', { signal: AbortSignal.timeout(15000 + i * 15000) }); if (r.ok) d = await r.json(); } catch { /* try again */ }
   if (!d) throw new Error('The map data did not load. Check the connection and try again.');
-  segs = []; canals = [];
+  return ingest(d);
+}
+/** Index roads and canals for lookups. */
+export function ingest(d: SiteData): SiteData {
+  segs = []; canals = []; streets = d.roads.filter(r => PUBLIC.has(r.k) && !r.b && !r.p).map(r => { const line = pairs(r.c); return { r, line, bb: bounds([line]) }; });
   for (const x of d.roads) if (!x.b) { const p = pairs(x.c); for (let i = 1; i < p.length; i++) segs.push({ a: p[i - 1], b: p[i], r: x }); }
   for (const x of d.water) if (x.line) { const p = pairs(x.c); for (let i = 1; i < p.length; i++) canals.push({ a: p[i - 1], b: p[i], n: x.n }); }
   return d;
@@ -27,16 +32,20 @@ export function detect(pts: Ring): Hit[] {
       for (const g of segs) { const k = ptSeg(m, g.a, g.b); if (k.d > g.r.w / 2 + 8 || Math.abs(dot(unit(sub(g.b, g.a)), u)) < .8 || dot(sub(k.q, m), o) < -1.5) continue; const gap = Math.max(0, k.d - g.r.w / 2); if (PUBLIC.has(g.r.k) && !g.r.p) { if (!best || gap < best.d) best = { d: gap, r: g.r }; } else priv = g.r; } }
     if (best) return { edge: { kind: 'road', width: rowOf(best.r), name: best.r.n || 'Unnamed soi', est: true } };
     for (const g of canals) { const m: Pt = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], k = ptSeg(m, g.a, g.b); if (k.d < 14 && Math.abs(dot(unit(sub(g.b, g.a)), u)) > .8 && dot(sub(k.q, m), o) > -1.5) return { edge: { kind: 'canal', width: g.n ? 12 : 5, name: g.n || 'Canal', est: true } }; }
-    return { edge: { kind: 'neighbour', width: 0 }, hint: priv ? 'A service lane runs along this side. Mark it as a road only if it is public.' : undefined };
+    return { edge: { kind: 'neighbour', width: 0, est: true }, hint: priv ? 'A service lane runs along this side. Mark it as a road only if it is public.' : undefined };
   });
 }
-/** Name of a mapped public road that runs through the plot, if any. */
-export function crossing(pts: Ring): string | null {
-  for (const g of segs) if (PUBLIC.has(g.r.k) && dist(g.a, pts[0]) < 600) for (let i = 0; i < pts.length; i++) if (segX(g.a, g.b, pts[i], pts[(i + 1) % pts.length])) return g.r.n || 'A mapped soi';
-  return null;
+/** Public roads around a plot. A width the user set for a road replaces the estimate if it is narrower. */
+export function streetsNear(pts: Ring, edges: Edge[] = []): Street[] {
+  const [a, b, c, d] = bounds([pts]); return streets.filter(s => s.bb[0] < c + 40 && s.bb[2] > a - 40 && s.bb[1] < d + 40 && s.bb[3] > b - 40).map(s => { const name = s.r.n || 'an unnamed soi', u = edges.find(e => e.kind === 'road' && e.est === false && e.name === (s.r.n || 'Unnamed soi')); return { name, line: s.line, w: u ? Math.min(u.width, s.r.w) : s.r.w }; });
+}
+/** Look again at what each side faces, keeping everything the user set. `from[i]` is the old side that new side i came from. */
+export function redetect(pts: Ring, old: Edge[], from: (number | null)[]): Hit[] {
+  const mine = new Map(old.filter(e => e.kind !== 'neighbour' && e.est === false && e.name).map(e => [e.kind + e.name, e.width]));
+  return detect(pts).map((h, i) => { const o = from[i] === null || from[i] === undefined ? null : old[from[i]!]; if (o && (o.set || o.est === false)) return { ...h, edge: o }; const w = mine.get(h.edge.kind + h.edge.name); return w === undefined ? h : { ...h, edge: { ...h.edge, width: w, est: false } }; });
 }
 
-export const EXAMPLES: { name: string; note: string; pts: Ring }[] = [{"name": "Sutthisan Road", "note": "Corner lot, 6 sides", "pts": [[603.7, 348.1], [728.5, 355.0], [726.7, 317.8], [699.2, 316.4], [667.5, 315.0], [636.3, 332.7]]}, {"name": "Vibhavadi Road", "note": "Irregular lot, wide road", "pts": [[847.3, 360.6], [876.7, 363.0], [863.1, 282.8], [849.6, 284.2], [839.9, 296.8], [849.2, 302.4], [848.2, 321.0], [839.9, 328.5]]}, {"name": "Phahon Yothin Soi 14", "note": "Quiet soi", "pts": [[40.9, -158.6], [93.2, -155.5], [95.0, -205.5], [46.4, -199.1]]}, {"name": "Soi corner", "note": "Two sois, L-shaped", "pts": [[-78.6, -23.2], [-31.4, -22.7], [-31.4, -34.1], [-17.7, -34.5], [-17.7, -60.0], [-63.6, -52.7], [-78.6, -47.3]]}];
+export const EXAMPLES: { name: string; note: string; pts: Ring }[] = [{"name":"Sutthisan Road","note":"Corner lot, irregular","pts":[[726.7,317.8],[728.5,354.6],[674.4,352],[606.1,348.2],[636.3,332.7],[667.5,315]]},{"name":"Vibhavadi Road","note":"Irregular lot, wide road","pts":[[866.9,315],[873.8,362.8],[847.3,360.6],[839.9,328.5],[848.2,321],[849.2,302.4],[839.9,296.8],[848.7,285.6],[860.9,283]]},{"name":"Phahon Yothin Soi 14","note":"Quiet soi","pts":[[93,-155.5],[40.9,-158.6],[46.4,-199.1],[93.5,-205.3]]},{"name":"Soi corner","note":"Two sois, L-shaped","pts":[[-18.1,-34.5],[-31.4,-34.1],[-31.4,-22.7],[-78.6,-23.2],[-78.6,-47.3],[-63.6,-52.7],[-18.3,-59.9]]}];
 /** WGS84 to local metres. A straight-line fit to UTM 47N, good to a few centimetres across the zone. */
 export const toLocal = (lat: number, lon: number): Pt => { const x = lon - 100.553, y = lat - 13.786; return [108125.448 * x + -715.195 * y + 0.053, 699.007 * x + 110629.413 * y + 0.457]; };
 /** Closest public road to any side, for plots drawn a little short of the street. */

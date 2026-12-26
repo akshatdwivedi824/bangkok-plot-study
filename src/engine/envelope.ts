@@ -1,7 +1,12 @@
-import { type Pt, type Ring, type MPoly, area, capsule, diff, dist, ringArea, sub, unit, dot, inter, offset, parts, polySeg, union, len } from './geom';
+import { type Pt, type Ring, type MPoly, area, band, capsule, diff, dist, ringArea, sub, unit, dot, inter, offset, parts, polySeg, union, len } from './geom';
 import { type Edge, type Klass, type RuleId, type Use, HIGH, canalStrip, planeSetback, roadSetback, sideSetback } from './rules';
 
-export interface Input { pts: Ring; edges: Edge[]; use: Use; unitSize: number; platforms?: Ring[] }
+export interface Input { pts: Ring; edges: Edge[]; use: Use; unitSize: number; platforms?: Ring[]; streets?: Street[] }
+/** A mapped public road near the plot. */
+export interface Street { name: string; line: Ring; w: number }
+/** Road surface, narrowed by `slack` on each side to allow for map error. */
+export const surface = (st: Street, slack = 0): MPoly => band(st.line, st.w / 2 - slack, true);
+export const SLACK = .75;
 export interface Site {
   pts: Ring; edges: Edge[]; plot: MPoly; area: number; roads: number[];
   /** road edges extended straight past convex ends: the road carries on beyond the frontage */

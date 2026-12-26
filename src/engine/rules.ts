@@ -2,7 +2,8 @@
 export type Use = 'condo' | 'hotel' | 'office';
 export type Klass = 'low' | 'high';
 export type EdgeKind = 'road' | 'neighbour' | 'canal';
-export interface Edge { kind: EdgeKind; width: number; name?: string; est?: boolean }
+/** est: width is a map estimate. set: a person chose what this side faces. */
+export interface Edge { kind: EdgeKind; width: number; name?: string; est?: boolean; set?: boolean }
 
 export const Y9 = { far: 7, osr: 0.045, plantingShare: 0.5 };
 export const HIGH = { height: 23, gfa: 10000, clear: 6, laneW: 6, access: 12, row: 10, rowBig: 18, gfaBig: 30000 };
@@ -35,7 +36,7 @@ export function carsFor(use: Use, gfa: number, h: number, usable: number, unitSi
 }
 export const unitsFor = (use: Use, usable: number, unitSize: number) => use === 'office' ? 0 : Math.floor(usable * USES[use].eff / unitSize);
 
-export type RuleId = 'far' | 'open' | 'planting' | 'roadSetback' | 'boundary' | 'plane' | 'klass' | 'access' | 'lane' | 'frontage' | 'use' | 'parking' | 'canal' | 'splay' | 'spacing' | 'sum' | 'inside';
+export type RuleId = 'far' | 'open' | 'planting' | 'roadSetback' | 'boundary' | 'plane' | 'klass' | 'access' | 'lane' | 'frontage' | 'use' | 'parking' | 'canal' | 'splay' | 'spacing' | 'sum' | 'inside' | 'street';
 export const RULES: Record<RuleId, { title: string; cite: string; th?: string; plain: string }> = {
   far: { title: 'Floor area ratio', cite: 'MR 2556 cl.16(1)', th: 'อัตราส่วนพื้นที่อาคารรวมต่อพื้นที่ดิน', plain: 'Total floor area may not exceed 7 times the land. Parking floors inside the building count.' },
   open: { title: 'Open space', cite: 'MR 2556 cl.16(2) · BB44 cl.52', th: 'ที่ว่าง', plain: 'Uncovered ground: at least 4.5% of floor area, and never under 30% of the land for housing or 10% for hotels and offices. The larger one applies.' },
@@ -53,5 +54,6 @@ export const RULES: Record<RuleId, { title: string; cite: string; th?: string; p
   splay: { title: 'Corner cut-off', cite: 'BB44 cl.51', th: 'ปาดมุม', plain: 'Where two roads of 3 to 8 m meet at under 135°, the corner is cut back by 4 m.' },
   spacing: { title: 'Gap between buildings', cite: 'BB44 cl.55', th: 'ที่ว่างโดยรอบอาคาร', plain: 'Each building keeps its own clear space: 1 m each up to 15 m high, 2 m each above. We design for 6 m.' },
   inside: { title: 'Inside the plot', cite: 'Drawing check', plain: 'Every floor lies inside the plot outline.' },
+  street: { title: 'Clear of public roads', cite: 'Mapped road check', plain: 'No part of the building stands on a mapped public road.' },
   sum: { title: 'Floor areas add up', cite: 'Drawing check', plain: 'Each floor is measured again from its drawn outline and added up.' },
 };

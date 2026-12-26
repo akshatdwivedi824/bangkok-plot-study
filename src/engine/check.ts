@@ -1,6 +1,6 @@
 // Independent checker. It never reuses the generator's setback regions: it measures the finished drawing.
 import { type MPoly, type Pt, type Ring, inside, polySeg, perimeter, ringArea, sub, unit, dot, dist, diff, inter, area, offset, union } from './geom';
-import { corridor, highAllowed, planeRoads, type Input, type Site } from './envelope';
+import { corridor, highAllowed, planeRoads, surface, type Input, type Site } from './envelope';
 import { HIGH, RULES, USES, Y9, canalStrip, carsFor, roadSetback, sideSetback, unitsFor, type RuleId } from './rules';
 import type { Design } from './designs';
 
@@ -17,6 +17,7 @@ export function check(s: Site, inp: Input, d: Design): Check[] {
   const needOpen = Math.max(Y9.osr * gfa, U.openMin * s.area), byGfa = Y9.osr * gfa > U.openMin * s.area;
 
   add('inside', fl.every(x => x.poly.every(r => r.every(p => inside(p, s.plot) || edgeDist(p) < E))), 'all floors', 'all floors');
+  if (inp.streets) { const on = area(inter(foot, union(...inp.streets.map(r => surface(r))))); add('street', on < 0.5, '0 m² on a road', `${f(on, 0)} m² on a road`); }
   add('far', gfa <= Y9.far * s.area + 0.5, `≤ ${m2(Y9.far * s.area)}`, `${m2(gfa)} (${f(gfa / s.area, 2)} : 1)`);
   add('open', openA >= needOpen - 0.5, `≥ ${m2(needOpen)} (${byGfa ? '4.5% of floor area' : U.openMin * 100 + '% of land'})`, m2(openA));
   const green = poly(diff(d.site.green, foot));
@@ -73,7 +74,7 @@ export function check(s: Site, inp: Input, d: Design): Check[] {
   for (const b of d.buildings) { const pk = b.floors.reduce((t, x) => t + x.parking, 0), g = b.floors.reduce((t, x) => t + poly(x.poly), 0); usable += g - pk; need += carsFor(inp.use, g, b.height, g - pk, inp.unitSize); got += Math.floor(pk / 30 + 1e-6); }
   add('parking', got >= need && usable > 0 && d.units <= Math.max(0, unitsFor(inp.use, usable, inp.unitSize)), `≥ ${need} cars`, `${got} cars`);
   if (d.buildings.length > 1) { let g = Infinity; d.buildings.forEach((a, i) => d.buildings.slice(i + 1).forEach(b => { const A = union(...a.floors.map(x => x.poly)), B = union(...b.floors.map(x => x.poly)); for (const r of A) r.forEach((p, k) => g = Math.min(g, polySeg(B, p, r[(k + 1) % r.length]).d)); })); const nd = maxH > 15 ? 4 : 2; add('spacing', g >= nd - E, `≥ ${nd} m`, `${f(g)} m`); }
-  add('sum', Math.abs(measured - d.gfa) < 1 && fl.every(x => Math.abs(poly(x.poly) - x.area) < 0.1 && x.parking <= x.area + 0.1), m2(d.gfa) + ' reported', m2(measured) + ' measured');
+  add('sum', Math.abs(measured - d.gfa) < 0.06 * fl.length + 0.01 && fl.every(x => Math.abs(poly(x.poly) - x.area) < 0.1 && x.parking <= x.area + 0.1), m2(d.gfa) + ' reported', m2(measured) + ' measured');
   return out;
 
   function edgeDist(p: Pt) { return polySeg(s.plot, p, p).d; }
