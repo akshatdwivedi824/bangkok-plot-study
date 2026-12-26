@@ -48,6 +48,8 @@ export function redetect(pts: Ring, old: Edge[], from: (number | null)[]): Hit[]
 export const EXAMPLES: { name: string; note: string; pts: Ring }[] = [{"name":"Sutthisan Road","note":"Corner lot, irregular","pts":[[726.7,317.8],[728.5,354.6],[674.4,352],[606.1,348.2],[636.3,332.7],[667.5,315]]},{"name":"Vibhavadi Road","note":"Irregular lot, wide road","pts":[[866.9,315],[873.8,362.8],[847.3,360.6],[839.9,328.5],[848.2,321],[849.2,302.4],[839.9,296.8],[848.7,285.6],[860.9,283]]},{"name":"Phahon Yothin Soi 14","note":"Quiet soi","pts":[[93,-155.5],[40.9,-158.6],[46.4,-199.1],[93.5,-205.3]]},{"name":"Soi corner","note":"Two sois, L-shaped","pts":[[-18.1,-34.5],[-31.4,-34.1],[-31.4,-22.7],[-78.6,-23.2],[-78.6,-47.3],[-63.6,-52.7],[-18.3,-59.9]]}];
 /** WGS84 to local metres. A straight-line fit to UTM 47N, good to a few centimetres across the zone. */
 export const toLocal = (lat: number, lon: number): Pt => { const x = lon - 100.553, y = lat - 13.786; return [108125.448 * x + -715.195 * y + 0.053, 699.007 * x + 110629.413 * y + 0.457]; };
+/** Local metres back to latitude and longitude. */
+export const toWorld = ([X, Y]: Pt): [number, number] => { const a = 108125.448, b = -715.195, c = 699.007, d = 110629.413, x = X - .053, y = Y - .457, D = a * d - b * c; return [13.786 + (a * y - c * x) / D, 100.553 + (d * x - b * y) / D]; };
 /** Closest public road to any side, for plots drawn a little short of the street. */
 export function nearestRoad(pts: Ring): { i: number; name: string; width: number; gap: number } | null {
   let b: { i: number; name: string; width: number; gap: number } | null = null;

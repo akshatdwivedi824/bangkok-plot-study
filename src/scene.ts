@@ -57,7 +57,7 @@ export class Scene {
   r: THREE.WebGLRenderer; s = new THREE.Scene(); cam: THREE.PerspectiveCamera; ctl: MapControls; sun: THREE.DirectionalLight;
   onFrame: () => void = () => { }; private dirty = 3; private anim: null | ((t: number) => boolean) = null;
   private bl!: { mesh: THREE.Mesh; idx: Uint32Array; rng: { s: number; n: number; ring: Ring; c: Pt }[]; h: number[]; hid: Set<number> };
-  private grp = { plot: new THREE.Group(), env: new THREE.Group(), des: new THREE.Group(), site: new THREE.Group(), cut: new THREE.Group(), ink: new THREE.Group(), dims: new THREE.Group() };
+  private grp = { plot: new THREE.Group(), env: new THREE.Group(), des: new THREE.Group(), site: new THREE.Group(), cut: new THREE.Group(), ink: new THREE.Group(), dims: new THREE.Group(), lots: new THREE.Group() };
   private blue = false; private skins: { m: THREE.Mesh; day: THREE.Material; blue: THREE.Material }[] = []; private day: Record<string, THREE.Material> = {}; private print: Record<string, THREE.Material> | null = null; private edges: { seg: THREE.LineSegments; idx: Uint32Array; rng: [number, number][] } | null = null;
   private mats: Record<string, THREE.Material> = {}; private dead = false; private tags: { q: THREE.Mesh; a: number }[] = []; private flip = 9;
   constructor(public el: HTMLElement, d: SiteData) {
@@ -178,6 +178,12 @@ export class Scene {
     const g = this.grp.plot; this.wipe(g); if (!pts?.length) return; const zoomW = Math.max(.35, Math.min(1.2, this.cam.position.distanceTo(this.ctl.target) / 500));
     if (closed) { const f = new Mesher(); f.tri([fix(pts)], .9, true, col(C.plot)); this.add(f, this.mats.plotF, { recv: false, order: 3 }, g); }
     if (pts.length > 1) { const l = new Mesher(); l.ribbon(closed ? [...pts, pts[0], pts[1]] : pts, zoomW, 1, col(C.plot)); this.add(l, this.mats.plotL, { recv: false, order: over ? 9 : 4 }, g); }
+  }
+  /** Outlines of open land, drawn over the map. The one under the pointer stands out. */
+  setLots(l: { pts: Ring; color: number; hot: boolean }[] | null) {
+    const g = this.grp.lots, haze = this.s.fog as THREE.Fog; this.wipe(g); this.ctl.maxDistance = l ? 4500 : 3200; haze.near = l ? 9e4 : this.blue ? 500 : 900; haze.far = l ? 1e5 : this.blue ? 2300 : 3400; /* no haze when looking at the whole zone from above */ if (!l) return; const f = new Mesher(), hot = new Mesher(), e = new Mesher();
+    for (const x of l) { const p = fix(x.pts), k = col(x.color); (x.hot ? hot : f).tri([p], 1.2, true, k); e.ribbon([...p, p[0], p[1]], x.hot ? 3.4 : 1.8, 1.3, k); }
+    const m = (opacity: number) => new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity, depthTest: false, depthWrite: false, fog: false }); if (f.idx.length) this.add(f, m(.42), { recv: false, order: 10 }, g); if (hot.idx.length) this.add(hot, m(.8), { recv: false, order: 10 }, g); if (e.idx.length) this.add(e, m(1), { recv: false, order: 11 }, g);
   }
   private lines(sl: { poly: MPoly; z: number }[], m: THREE.Material, g: THREE.Group) { const p: number[] = []; for (const s of sl) for (const r of s.poly) r.forEach((a, i) => { const b = r[(i + 1) % r.length]; p.push(a[0], a[1], s.z, b[0], b[1], s.z); }); const q = new THREE.BufferGeometry(); q.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); const l = new THREE.LineSegments(q, m); l.renderOrder = 6; g.add(l); }
   setEnvelope(e: Result['env']['low'] | null, show: boolean) {
