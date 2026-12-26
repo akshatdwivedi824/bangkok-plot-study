@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Scene } from './scene'; import { client } from './client';
+import { mast, Scene } from './scene'; import { client } from './client';
 import { detect, EXAMPLES, load, nearestRoad, pairs, redetect, streetsNear, toLocal, type SiteData } from './site';
 import { onRoad, trimToRoads, type Design, type Input, type Result } from './engine'; import { RULES, USES, roadSetback, type Edge, type RuleId, type Use } from './engine/rules';
 import { dist, inside, rai, ringArea, selfIntersects, type Pt, type Ring } from './engine/geom'; import type { Check } from './engine/check';
+import { measure, type Pick } from './measure';
 import { places, suggest, type Place } from './search';
 
 const n0 = (v: number) => Math.round(v).toLocaleString('en-US'), n1 = (v: number) => v.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
@@ -10,7 +11,7 @@ const CUTS: RuleId[] = ['roadSetback', 'boundary', 'plane', 'canal', 'splay'], K
 interface Plot { pts: Ring; edges: Edge[]; hints: (string | undefined)[] }
 const make = (pts: Ring): Plot => { const h = detect(pts); return { pts, edges: h.map(x => x.edge), hints: h.map(x => x.hint) }; };
 const K = 'rnco'; // hash edge codes: road, neighbour, canal
-function encode(p: Plot, use: Use, u: number) { return `#p=${p.pts.map(q => q.map(v => Math.round(v * 10)).join(',')).join(';')}&e=${p.edges.map(e => K['road neighbour canal'.split(' ').indexOf(e.kind)] + (e.kind === 'neighbour' ? '' : e.width)).join(',')}&u=${use}&s=${u}`; }
+function encode(p: Plot, use: Use, u: number, blue = false) { return `#p=${p.pts.map(q => q.map(v => Math.round(v * 10)).join(',')).join(';')}&e=${p.edges.map(e => K['road neighbour canal'.split(' ').indexOf(e.kind)] + (e.kind === 'neighbour' ? '' : e.width)).join(',')}&u=${use}&s=${u}${blue ? '&v=blueprint' : ''}`; }
 function decode(h: string): { p: Plot; use: Use; size: number } | null {
   try {
     const q = new URLSearchParams(h.slice(1)), P = q.get('p'); if (!P) return null; const pts = P.split(';').map(s => s.split(',').map(v => +v / 10) as Pt); if (pts.length < 3 || pts.length > 60 || pts.some(p => p.length !== 2 || !p.every(v => Number.isFinite(v) && Math.abs(v) < 5000))) return null;
@@ -25,7 +26,7 @@ export function App() {
   const [plot, setPlot] = useState<Plot | null>(null), [use, setUse] = useState<Use>('condo'), [size, setSize] = useState(35);
   const [draw, setDraw] = useState<Ring | null>(null), [cur, setCur] = useState<Pt | null>(null), [bad, setBad] = useState(''), [road, setRoad] = useState(false);
   const [res, setRes] = useState<Result | null>(null), [pick, setPick] = useState('tower'), [rule, setRule] = useState<RuleId | null>(null), [cut, setCut] = useState<number | null>(null);
-  const [show, setShow] = useState({ env: true, des: true }), [plan, setPlan] = useState(false), [sel, setSel] = useState<number | null>(null), [cleared, setCleared] = useState(0), [toast, setToast] = useState('');
+  const [show, setShow] = useState({ env: true, des: true }), [plan, setPlan] = useState(false), [blue, setBlue] = useState(() => /[&#]v=blueprint/.test(location.hash)), [sel, setSel] = useState<number | null>(null), [cleared, setCleared] = useState(0), [toast, setToast] = useState('');
   const [step, setStep] = useState<Step>(1), [open, setOpen] = useState(true), [found, setFound] = useState<{ name: string; at: Pt; out: boolean } | null>(null), panel = useRef<HTMLDivElement>(null), body = useRef<HTMLDivElement>(null);
   const tag = useRef({ k: '', t: 0 }); const hist = useRef<Plot[]>([]), drag = useRef(false);
   const zone = useMemo(() => site ? pairs(site.zone) : [], [site]);
@@ -35,7 +36,7 @@ export function App() {
   useEffect(() => {
     let s: Scene | null = null, off = false; ask.current = client();
     (async () => {
-      try { const [d] = await Promise.all([load(), Promise.race([document.fonts.load('600 40px "Instrument Sans Variable"').catch(() => 0), new Promise(r => setTimeout(r, 1500))])]); if (off) return; s = new Scene(host.current!, d); sc.current = s; s.cover = () => { const b = panel.current?.getBoundingClientRect(); return !b ? [0, 0] : b.width > innerWidth * .8 ? [0, innerHeight - b.top + 50] : [b.right, 0]; }; const h = decode(location.hash), p = h?.p ?? make(EXAMPLES[0].pts); if (h) { setUse(h.use); setSize(h.size); } sessionStorage.removeItem('r'); setSite(d); setPlot(p); setTimeout(() => { s?.size(); s?.focus(p.pts, 60, false, 1); }); }
+      try { const [d] = await Promise.all([load(), Promise.race([document.fonts.load('600 40px "Instrument Sans Variable"').catch(() => 0), new Promise(r => setTimeout(r, 1500))])]); if (off) return; s = new Scene(host.current!, d); sc.current = s; s.cover = () => { const b = panel.current?.getBoundingClientRect(); return !b ? [0, 0, 0, 0] : b.width > innerWidth * .8 ? [0, innerHeight - b.top + 92, side.current ? 78 : 50, side.current ? 70 : 0] : [b.right, 0, 0, side.current ? innerWidth < 1031 ? 110 : 270 : 0]; }; const h = decode(location.hash), p = h?.p ?? make(EXAMPLES[0].pts); if (h) { setUse(h.use); setSize(h.size); } sessionStorage.removeItem('r'); setSite(d); setPlot(p); setTimeout(() => { s?.size(); s?.focus(p.pts, 60, false, 1); }); }
       catch (e) { setFail(/WebGL/i.test(String(e)) ? 'This browser has 3D graphics (WebGL) switched off. Turn on hardware acceleration and reload.' : String((e as Error).message ?? e)); }
     })(); return () => { off = true; s?.dispose(); };
   }, []);
@@ -44,17 +45,24 @@ export function App() {
     if (!input) return; if (selfIntersects(input.pts)) { setRes(null); setRoad(false); setBad('The outline crosses itself. Move a corner so that no sides cross.'); return; }
     ask.current!({ t: 'solve', input, zone }, (r: Result | null, e) => { if (!r) { setBad('Something went wrong with this shape: ' + e); setRes(null); return; } if (r.error) { setBad(r.error); setRoad(!!r.road); setRes(null); } else { setBad(''); setRes(r); } });
   }, [input, zone]);
-  useEffect(() => { if (plot && !drag.current) { const h = encode(plot, use, size); if (h !== location.hash) history.replaceState(null, '', h); } }, [plot, use, size]);
-  useEffect(() => { const f = () => { const h = decode(location.hash); if (h) { setPlot(h.p); setUse(h.use); setSize(h.size); sc.current?.focus(h.p.pts, 60); } }; addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []);
-  useEffect(() => { const s = sc.current; if (!s) return; if (draw) { s.setPlot(cur ? [...draw, cur] : draw, false, true); return; } s.setPlot(plot?.pts ?? null, true, plan); if (plot) { setCleared(s.clear(plot.pts).n); if (!drag.current) s.aim(plot.pts); } }, [plot, draw, cur, site, plan]);
-  useEffect(() => { const s = sc.current; if (!s) return; const on = !draw && !!res; s.setEnvelope(on ? res!.env[klass] : null, show.env); s.setDesign(on ? design : null, use, show.des, rule); }, [res, design, klass, show, draw, rule]);
+  useEffect(() => { if (plot && !drag.current) { const h = encode(plot, use, size, blue); if (h !== location.hash) history.replaceState(null, '', h); } }, [plot, use, size, blue]);
+  const print = blue && !plan && !draw, [floor, setFloor] = useState<Pick | null>(null), pick1 = print && show.des && floor && design?.buildings[floor.b]?.floors[floor.i] ? floor : null;
+  useEffect(() => { setFloor(null); }, [design?.id, use]);
+  const dims = useMemo(() => print && design && plot && show.des ? measure(design, plot.pts, pick1).sort((a, b) => +(a.kind === 'side') - +(b.kind === 'side')) : [], [print, design, plot, show.des, pick1]);
+  const side = useRef(false); side.current = print;
+  useEffect(() => { sc.current?.style(print); sc.current?.size(); }, [print, site]);
+  useEffect(() => { sc.current?.setDims(dims); }, [dims]);
+  useEffect(() => { const f = () => { const h = decode(location.hash); if (h) { setPlot(h.p); setUse(h.use); setSize(h.size); setBlue(/[&#]v=blueprint/.test(location.hash)); sc.current?.focus(h.p.pts, 60); } }; addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []);
+  useEffect(() => { const s = sc.current; if (!s) return; if (draw) { s.setPlot(cur ? [...draw, cur] : draw, false, true); return; } s.setPlot(plot?.pts ?? null, true, plan); if (plot) { setCleared(s.clear(plot.pts).n); if (!drag.current) s.aim(plot.pts); } }, [plot, draw, cur, site, plan, print]);
+  useEffect(() => { const s = sc.current; if (!s) return; const on = !draw && !!res; s.setEnvelope(on ? res!.env[klass] : null, show.env); s.setDesign(on ? design : null, use, show.des, rule, pick1); }, [res, design, klass, show, draw, rule, print, pick1]);
   useEffect(() => { const s = sc.current; setCut(null); if (!s) return; if (!rule || !CUTS.includes(rule) || !input || !res || draw) { s.setCut(null); return; } let live = true; ask.current!({ t: 'cut', input, k: klass, rule }, r => { if (live && r) { s.setCut(r); setCut(r.volume); } }); return () => { live = false; }; }, [rule, res, klass, draw]);
 
   useEffect(() => { sc.current?.size(); }, [open, !draw, !plot]);
   const go = (n: Step) => { if (found) home(); setStep(n); setOpen(true); setSel(null); setRule(null); body.current?.scrollTo(0, 0); };
 
   // overlay handles follow the camera without re-rendering React
-  const place = useCallback(() => { const s = sc.current, o = ov.current; if (!s || !o) return; document.getElementById('needle')?.style.setProperty('transform', `rotate(${s.heading().toFixed(1)}deg)`); for (const el of o.children as unknown as HTMLElement[]) { const p = s.screen([+el.dataset.x!, +el.dataset.y!]); const L = +(el.dataset.l ?? 0), b = L && s.screen([+el.dataset.bx!, +el.dataset.by!]), a = L && s.screen([+el.dataset.ax!, +el.dataset.ay!]); if (a && b && Math.hypot(a.x - b.x, a.y - b.y) < 44) p.vis = false; el.style.transform = `translate(${p.x}px,${p.y}px)`; el.style.visibility = p.vis ? 'visible' : 'hidden'; } }, []);
+  const room = useRef(new Map<string, [number, number]>()).current;
+  const place = useCallback(() => { const s = sc.current, o = ov.current; if (!s || !o) return; document.getElementById('needle')?.style.setProperty('transform', `rotate(${s.heading().toFixed(1)}deg)`); const taken: [number, number, number, number][] = [], bare = innerWidth <= 900 && !!document.querySelector('.floors dl') /* a small screen shows the chosen floor's sizes in place of the plot's */, kids = [...o.children] as HTMLElement[]; if (kids.some(k => k.dataset.fit)) for (const k of kids) if (k.dataset.v && !k.dataset.fit && !(bare && k.dataset.l !== undefined)) { const q = s.screen([+k.dataset.x!, +k.dataset.y!]), w = k.dataset.l !== undefined ? 30 : 9; taken.push([q.x - w, q.y - 12, q.x + w, q.y + 12]); } for (const el of kids) { const p = s.screen([+el.dataset.x!, +el.dataset.y!], +(el.dataset.z ?? 1)); const Z = +(el.dataset.z ?? 1), L = +(el.dataset.l ?? 0), b = L && s.screen([+el.dataset.bx!, +el.dataset.by!]), a = L && s.screen([+el.dataset.ax!, +el.dataset.ay!]); if ((a && b && Math.hypot(a.x - b.x, a.y - b.y) < 44) || (bare && L)) p.vis = false; el.classList.toggle('behind', !!el.dataset.v && p.vis && s.behind([+el.dataset.x!, +el.dataset.y!], Z)); if (el.dataset.solid && el.classList.contains('behind')) p.vis = false; el.style.transform = `translate(${p.x}px,${p.y}px)`; if (el.dataset.fit && p.vis) { const c = el.firstElementChild as HTMLElement, key = c.className + c.textContent; let z = room.get(key); if (!z) { z = [c.offsetWidth, c.offsetHeight]; if (z[0]) room.set(key, z); } const lv = c.classList.contains('lvl'), top = c.classList.contains('tall'), x0 = p.x + (lv ? 9 : -z[0] / 2), y0 = p.y - (top ? z[1] + 6 : z[1] / 2), W = z[0], H = z[1], tries = lv || top ? [[0, 0]] : [[0, 0], [0, -18], [0, 18], [-W * .7, 0], [W * .7, 0], [-W * .7, 18], [W * .7, 18], [0, 30], [0, -30]]; const at = tries.find(([i, j]) => !taken.some(t => x0 + i < t[2] && x0 + i + W > t[0] && y0 + j < t[3] && y0 + j + H > t[1])); if (!at) p.vis = false; else { taken.push([x0 + at[0], y0 + at[1], x0 + at[0] + W, y0 + at[1] + H]); if (at[0] || at[1]) el.style.transform = `translate(${p.x + at[0]}px,${p.y + at[1]}px)`; } } el.style.visibility = p.vis ? 'visible' : 'hidden'; } }, []);
   useEffect(() => { if (sc.current) sc.current.onFrame = place; place(); });
   const say = (m: string) => { setToast(m); setTimeout(() => setToast(t => t === m ? '' : t), 3500); };
   const keep = (p: Plot | null) => { if (p) hist.current.push(p); if (hist.current.length > 50) hist.current.shift(); };
@@ -65,7 +73,7 @@ export function App() {
   const cancel = () => { setDraw(null); setCur(null); setPlan(false); sc.current?.tilt(false); };
   const close = (r: Ring) => { if (r.length < 3) { say('A plot needs at least three corners.'); return; } if (selfIntersects(r)) { say('The outline would cross itself. Undo the last corner or move it.'); return; } let c = ringArea(r) < 0 ? [...r].reverse() : r; const st = streetsNear(c), o = onRoad(c, st), t = o && !o.through ? trimToRoads(c, st) : null; if (o && t && Math.abs(ringArea(t)) > 80) { c = t; say(`Trimmed ${n0(o.area)} m² that lay on ${o.name}.`); } commit(make(c)); setDraw(null); setCur(null); setPlan(false); sc.current?.focus(c, 60); };
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if ((e.target as HTMLElement).matches?.('input')) return; if (draw) { if (e.key === 'Escape') cancel(); if (e.key === 'Enter') close(draw); if (e.key === 'Backspace' || (e.key === 'z' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); setDraw(draw.slice(0, -1)); } } else if (e.key === 'z' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); undo(); } else if (e.key === 'Escape') { setSel(null); setRule(null); if (found) home(); } };
+    const k = (e: KeyboardEvent) => { if ((e.target as HTMLElement).matches?.('input')) return; if (draw) { if (e.key === 'Escape') cancel(); if (e.key === 'Enter') close(draw); if (e.key === 'Backspace' || (e.key === 'z' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); setDraw(draw.slice(0, -1)); } } else if (e.key === 'z' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); undo(); } else if (e.key === 'Escape') { setFloor(null); setSel(null); setRule(null); if (found) home(); } };
     addEventListener('keydown', k); return () => removeEventListener('keydown', k);
   });
   const down = useRef<[number, number] | null>(null);
@@ -94,46 +102,54 @@ export function App() {
   const list = useMemo(() => site ? places(site) : [], [site]);
   const visit = (name: string, at: Pt, out = !inside(at, [zone])) => { setPlan(true); setSel(null); setFound({ name, at, out }); sc.current?.goto(at); };
 
-  const problem = !plot ? null : bad ? <section><h2>Cannot study this plot</h2><p className="warn">{bad}</p>{road && <p><button className="btn" onClick={trim}>Trim to the road edge</button></p>}{road && <p className="dim">The road edge is estimated from the map. If you know the road is narrower, set its width in the list of sides.</p>}<button className="btn" onClick={undo} disabled={!hist.current.length}>Undo last change</button></section>
+  const problem = !plot ? null : bad ? <section><h2>Cannot study this plot</h2><p className="warn">{bad}</p>{road && <p><button className="btn" onClick={trim}>Trim to the road edge</button></p>}{road && <p className="dim">The road edge is estimated from the map. If you know the road is narrower, set its width in the list of sides.</p>}<button className="btn sec" onClick={undo} disabled={!hist.current.length}>Undo last change</button></section>
         : !roads.length ? <section><h2>Which side faces the road?</h2><p className="warn">No side of this plot touches a mapped public road, and the rules depend on it.</p>{near && <><p>The closest is <b>{near.name}</b>, {n0(near.gap)} m from the {n1(dist(pts[near.i], pts[(near.i + 1) % pts.length]))} m side.</p><button className="btn" onClick={() => { setEdge(near.i, { kind: 'road', width: near.width, name: near.name, est: true, set: true }); setSel(near.i); }}>Use that side as the road front</button></>}<p className="dim" style={{ marginTop: 10 }}>Or select any side in the list of sides and set it to Road.</p></section>
         : null;
 
   if (fail) return <div className="fatal"><h1>Could not start</h1><p>{fail}</p><button className="btn" onClick={() => location.reload()}>Try again</button></div>;
-  return <div className={'app' + (draw ? ' drawing' : '')}>
-    <div className="stage" ref={host} onPointerDown={e => down.current = [e.clientX, e.clientY]} onPointerUp={up} onPointerMove={e => { if (draw) setCur(snap(e)); }}>
+  return <div className={'app' + (draw ? ' drawing' : '') + (print ? ' blue' : '')}>
+    <div className="stage" ref={host} onPointerDown={e => down.current = [e.clientX, e.clientY]} onPointerUp={e => { up(e); if (print && design && show.des && down.current && e.button === 0 && (e.target as HTMLElement).tagName === 'CANVAS' && Math.hypot(e.clientX - down.current[0], e.clientY - down.current[1]) < 5) { const f = sc.current!.floorAt(e.clientX, e.clientY, design); if (f) setFloor(pick1 && f.b === pick1.b && f.i === pick1.i ? null : f); } }} onPointerMove={e => { if (draw) setCur(snap(e)); }}>
       <div className="ov" ref={ov}>
         {found && !draw && <i data-x={found.at[0]} data-y={found.at[1]}><button className={'here' + (found.out ? ' out' : '')} onClick={startDraw} disabled={found.out}>{found.out ? 'Outside the zone' : 'Draw a plot here'}</button></i>}
+        {print && design && show.des && (() => { const m = mast(design), t = design.buildings.reduce((a, b) => b.height > a.height ? b : a), bi = design.buildings.indexOf(t), n = t.floors.length, order = t.floors.map((_, i) => i).sort((a, b) => +(pick1?.i === b) - +(pick1?.i === a) || +(b === n - 1) - +(a === n - 1) || +!a * -1 + +!b || +((b + 1) % 5 === 0) - +((a + 1) % 5 === 0) || a - b); return <>
+          <i data-x={m.p[0]} data-y={m.p[1]} data-z={m.h} data-fit="1"><span className="len tall">{n1(m.h)} m</span></i>
+          {order.map(i => <i key={'l' + i} data-x={m.p[0]} data-y={m.p[1]} data-z={(t.floors[i].z0 + t.floors[i].z1) / 2} data-fit="1"><button className={'lvl' + (pick1?.b === bi && pick1.i === i ? ' on' : '')} onClick={() => setFloor(pick1?.b === bi && pick1.i === i ? null : { b: bi, i })} title={`Cut the building open at floor ${i + 1}`}>{i + 1}<em>+{n1(t.floors[i].z0)}</em></button></i>)}
+          {dims.map((d, i) => <i key={'d' + i} data-x={(d.a[0] + d.b[0]) / 2} data-y={(d.a[1] + d.b[1]) / 2} data-z={(d.a[2] + d.b[2]) / 2} data-fit="1" data-v="1" data-solid="1"><span className={'dim ' + d.kind}>{d.kind === 'side' ? n1(d.m) : d.m.toFixed(2)}{d.kind === 'side' ? '' : ' m'}</span></i>)}</>; })()}
         {draw ? <>{draw.map((p, i) => <i key={i} data-x={p[0]} data-y={p[1]}><b className={'dot' + (i === 0 && draw.length > 2 ? ' first' : '')} /></i>)}
           {cur && draw.length > 0 && <i data-x={(cur[0] + draw[draw.length - 1][0]) / 2} data-y={(cur[1] + draw[draw.length - 1][1]) / 2}><span className="len live">{n1(dist(cur, draw[draw.length - 1]))} m</span></i>}</>
-          : step === 1 && pts.map((p, i) => { const q = pts[(i + 1) % pts.length], e = plot!.edges[i]; return [
-            <i key={'v' + i} data-x={p[0]} data-y={p[1]}><button className="hdl" aria-label={`Corner ${i + 1}. Drag to move, double-click to remove.`} title="Drag to move. Double-click to remove." onPointerDown={grab(i, false)} onDoubleClick={() => remove(i)} /></i>,
-            <i key={'m' + i} data-l={sel === i ? 0 : 1} data-ax={p[0]} data-ay={p[1]} data-bx={q[0]} data-by={q[1]} data-x={(p[0] + q[0]) / 2} data-y={(p[1] + q[1]) / 2}><button className={`len ${e.kind}${sel === i ? ' on' : ''}`} onClick={() => { setSel(i); setOpen(true); }} title="Click to say what this side faces">{n1(dist(p, q))} m</button></i>,
+          : (step === 1 || print) && pts.map((p, i) => { const q = pts[(i + 1) % pts.length], e = plot!.edges[i]; return [
+            step === 1 && <i key={'v' + i} data-v="1" data-x={p[0]} data-y={p[1]}><button className="hdl" aria-label={`Corner ${i + 1}. Drag to move, double-click to remove.`} title="Drag to move. Double-click to remove." onPointerDown={grab(i, false)} onDoubleClick={() => remove(i)} /></i>,
+            <i key={'m' + i} data-v="1" data-l={sel === i ? 0 : 1} data-ax={p[0]} data-ay={p[1]} data-bx={q[0]} data-by={q[1]} data-x={(p[0] + q[0]) / 2} data-y={(p[1] + q[1]) / 2}><button className={`len ${e.kind}${sel === i ? ' on' : ''}`} onClick={() => { setSel(i); setOpen(true); }} title="Click to say what this side faces">{n1(dist(p, q))} m</button></i>,
             sel === i && <i key={'a' + i} data-x={p[0] * .7 + q[0] * .3} data-y={p[1] * .7 + q[1] * .3}><button className="hdl add" aria-label="Drag to add a corner" title="Drag to add a corner" onPointerDown={grab(i, true)} /></i>]; })}
       </div>
-      {!site && <div className="load"><b />Loading 14,000 buildings around Saphan Khwai…</div>}
+      {!site && <div className="load" role="status"><Logo /><b>Plot Study</b><span>Building the Saphan Khwai area in 3D</span><i /></div>}
     </div>
 
     <div className="tools" role="toolbar" aria-label="View">
-      {draw ? <><span className="msg">{draw.length === 0 ? 'Click the first corner of the plot. Drag to move the map.' : draw.length < 3 ? 'Click the next corner. Hold Shift for 45° angles.' : `${n0(A)} m². Click the first corner or press Enter to finish.`}</span><button onClick={() => setDraw(draw.slice(0, -1))} disabled={!draw.length}>Undo</button><button className="hot" onClick={() => close(draw)} disabled={draw.length < 3}>Finish</button><button onClick={cancel}>Cancel</button></>
-        : <><button className="hot" onClick={startDraw} disabled={!site}>Draw a plot</button><button aria-pressed={plan} onClick={() => { setPlan(!plan); sc.current?.tilt(!plan); }}>{plan ? '3D view' : 'Map view'}</button><button className="wide" aria-pressed={show.env} onClick={() => setShow({ ...show, env: !show.env })}>Allowed space</button><button className="wide" aria-pressed={show.des} onClick={() => setShow({ ...show, des: !show.des })}>Design</button><button onClick={() => { setFound(null); if (plot) sc.current?.focus(pts, design?.height ?? 40, plan); }}>Centre</button><button className="wide" onClick={share}>Copy link</button><button onClick={undo} disabled={!hist.current.length} title="Ctrl+Z">Undo</button></>}
+      {draw ? <><span className="msg">{draw.length === 0 ? 'Mark the first corner of the plot. Drag to move the map.' : draw.length < 3 ? <>Mark the next corner.<span className="mouse"> Hold Shift for 45° angles.</span></> : `${n0(A)} m². Mark the first corner again, or press Finish.`}</span><button onClick={() => setDraw(draw.slice(0, -1))} disabled={!draw.length}>Undo</button><button className="hot" onClick={() => close(draw)} disabled={draw.length < 3}>Finish</button><button onClick={cancel}>Cancel</button></>
+        : <><button className="hot" onClick={startDraw} disabled={!site}><Ico d="draw" />Draw<span> a plot</span></button><i className="bar" /><span className="two" role="group" aria-label="Camera"><button aria-pressed={!plan && !blue} onClick={() => { setBlue(false); if (plan) { setPlan(false); sc.current?.tilt(false); } }}>3D<span> view</span></button><button aria-pressed={print} title="Line drawing with dimensions" onClick={() => { setBlue(true); if (plan) { setPlan(false); sc.current?.tilt(false); } }}>Blueprint</button><button aria-pressed={plan} onClick={() => { if (!plan) { setPlan(true); sc.current?.tilt(true); } }}>Map<span> view</span></button></span><i className="bar wide" /><button className="wide tick" aria-pressed={show.env} title="The space the rules leave free to build in" onClick={() => setShow({ ...show, env: !show.env })}><Ico d="ok" />Allowed space</button><button className="wide tick" aria-pressed={show.des} title="The chosen design" onClick={() => setShow({ ...show, des: !show.des })}><Ico d="ok" />Building</button><i className="bar" /><button className="sq" aria-label="Centre on the plot" title="Centre on the plot" onClick={() => { setFound(null); if (plot) sc.current?.focus(pts, design?.height ?? 40, plan); }}><Ico d="aim" /></button><button className="sq wide" aria-label="Copy link" title="Copy a link to this plot" onClick={share}><Ico d="link" /></button><button className="sq" aria-label="Undo" onClick={undo} disabled={!hist.current.length} title="Undo (Ctrl+Z)"><Ico d="undo" /></button></>}
     </div>
     <div className="zoom"><button aria-label="Zoom in" onClick={() => sc.current?.zoom(.7)}>+</button><button aria-label="Zoom out" onClick={() => sc.current?.zoom(1.4)}>−</button></div>
-    {!draw && !found && !problem && res && res.designs.length > 1 && <div className={'picks' + (open ? '' : ' low')} role="group" aria-label="Designs for this plot"><span>{res.designs.length} designs</span>{res.designs.map(x => <button key={x.id} aria-label={x.name} title={`${x.name}, ${n0(x.gfa)} m²`} aria-pressed={design?.id === x.id} onClick={e => { setPick(x.id); if (!show.des) setShow({ ...show, des: true }); e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'center' }); }}>{x.name.split(' ')[0]}</button>)}</div>}
-    <Compass sc={sc} hide={!!draw} plan={plan} />
+    {!draw && !found && !problem && res && design && <div className={'sum' + (open ? '' : ' low')}>
+      <div className="picks" role="group" aria-label="Designs for this plot">{res.designs.map(x => <button key={x.id} aria-label={x.name} title={`${x.name}, ${n0(x.gfa)} m²`} aria-pressed={design.id === x.id} onClick={e => { setPick(x.id); if (!show.des) setShow({ ...show, des: true }); e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'center' }); }}>{x.name.split(' ')[0]}</button>)}</div>
+      <dl aria-label="This design"><div><dt>Floor area</dt><dd>{n0(design.gfa)} m²</dd></div><div><dt>{use === 'condo' ? 'Units' : use === 'hotel' ? 'Rooms' : 'Office space'}</dt><dd>{use === 'office' ? `${n0(design.usable * .78)} m²` : n0(design.units)}</dd></div><div><dt>Height</dt><dd>{n1(design.height)} m</dd></div><div><dt>Rules passed</dt><dd className={design.checks.every(c => c.ok) ? 'yes' : 'no'}>{design.checks.filter(c => c.ok).length} of {design.checks.length}</dd></div></dl></div>}
+    {print && design && show.des && !found && !problem && <Floors d={design} pick={pick1} set={setFloor} low={!open} />}
+    {site && <Compass sc={sc} hide={!!draw} plan={plan} />}
     {!draw && plot && <div className={'panel' + (open ? '' : ' shut')} ref={panel}>
-      <header><h1>Plot Study</h1><p>Bangkok zone Y.9-10, Phaya Thai</p><button className="fold" aria-expanded={open} aria-label={open ? 'Shrink the panel' : 'Open the panel'} onClick={() => setOpen(!open)} /></header>
+      <header><Logo /><h1>Plot Study</h1><p>Bangkok zone Y.9-10</p><button className="fold" aria-expanded={open} aria-label={open ? 'Shrink the panel' : 'Open the panel'} onClick={() => setOpen(!open)} /></header>
       <nav className="steps" aria-label="Steps">{STEPS.map((x, i) => <button key={x} aria-current={step === i + 1 ? 'step' : undefined} className={step > i + 1 ? 'done' : ''} onClick={() => go(i + 1 as Step)}><i>{step > i + 1 ? '✓' : i + 1}</i>{x}</button>)}</nav>
       {!open && problem && <button className="mobwarn" onClick={() => setOpen(true)}>{bad || 'No side of this plot faces a mapped public road.'} <u>Show</u></button>}
-      <div className="body" ref={body}>
+      <div className="body" key={step} ref={body}>
         {step === 2 && <section><h2>Building type</h2><div className="seg" role="radiogroup" aria-label="Building type">{(Object.keys(USES) as Use[]).map(u => <button key={u} role="radio" aria-checked={use === u} onClick={() => { setUse(u); setSize(SIZE[u][0]); }}>{u === 'condo' ? 'Condo' : USES[u].label}</button>)}</div>
         {use !== 'office' && <label className="rng"><span>Average {use === 'condo' ? 'unit' : 'room'} <b>{size} m²</b></span><input type="range" min={SIZE[use][1]} max={SIZE[use][2]} value={size} onChange={e => setSize(+e.target.value)} />{use === 'condo' && <small>{size >= 60 ? 'Units of 60 m² or more need one car space each.' : 'Under 60 m², parking follows floor area instead of units.'}</small>}</label>}</section>}
         <div aria-live="polite">{problem}</div>
         {step === 1 && <>
       <section className="find"><h2>Find another plot</h2><Search list={list} from={pts[0]} done={!found} onGo={visit} />
         {found ? <div className="found" role="status"><p><b>{found.name}</b>{found.out ? 'Outside zone Y.9-10, so the rules here do not apply.' : 'Now mark the corners of the plot on the map.'}</p>{!found.out && <button className="hot" onClick={startDraw}>Draw a plot here</button>}<button onClick={home}>Back to my plot</button></div>
-          : <><button className="own" onClick={startDraw}>Draw a plot on the map</button><p className="or">Or open an example</p><div className="ex">{EXAMPLES.map(x => <button key={x.name} onClick={() => { commit(make(x.pts)); setSel(null); setPlan(false); sc.current?.focus(x.pts, 60); }}><b>{x.name}</b><span>{x.note}</span></button>)}</div></>}</section>
-      <section><h2>Plot</h2><p className="big">{n0(Math.abs(ringArea(pts)))} m²<small>{rai(Math.abs(ringArea(pts)))}</small></p>
+          : <><button className="own" onClick={startDraw}><Ico d="draw" />Draw a plot on the map</button><p className="or">Or open an example</p><div className="ex">{EXAMPLES.map(x => <button key={x.name} onClick={() => { commit(make(x.pts)); setSel(null); setPlan(false); sc.current?.focus(x.pts, 60); }}><b>{x.name}</b><span>{x.note}</span></button>)}</div></>}</section>
+      <section><h2>Your plot</h2><p className="big">{n0(Math.abs(ringArea(pts)))} m²<small>{rai(Math.abs(ringArea(pts)))}</small></p>
         {cleared > 0 && <p className="dim">{cleared} existing building{cleared > 1 ? 's' : ''} on the plot treated as cleared.</p>}
+        <h3>What each side faces <small>Select one to change it</small></h3>
         <ul className="sides">{plot.edges.map((e, i) => <li key={i} className={sel === i ? 'on' : ''}>
           <button className="row" aria-expanded={sel === i} onClick={() => setSel(sel === i ? null : i)}><i className={'sw ' + e.kind} /><span>{e.kind === 'neighbour' ? 'Neighbour' : e.name ?? KL[e.kind]}</span><em>{e.kind === 'neighbour' ? '' : `${e.width} m wide${e.est ? ' (est.)' : ''}`}</em><b>{n1(dist(pts[i], pts[(i + 1) % pts.length]))} m</b></button>
           {sel === i && <div className="ed"><div className="seg s">{(['road', 'neighbour', 'canal'] as const).map(k => <button key={k} aria-pressed={e.kind === k} onClick={() => e.kind !== k && kind(i, k)}>{KL[k]}</button>)}</div>
@@ -192,11 +208,27 @@ function Search({ list, from, done, onGo }: { list: Place[]; from: Pt; done: boo
   </div>;
 }
 const PIN = 'M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.500a2.500 2.500 0 0 1 0 5z', TRAIN = 'M7 2h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3l2 3h-2.500l-2-3h-5l-2 3H5l2-3a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3zm-1 4v5h12V6zm2.500 7.500a1.250 1.250 0 1 0 0 2.500 1.250 1.250 0 0 0 0-2.500zm7 0a1.250 1.250 0 1 0 0 2.500 1.250 1.250 0 0 0 0-2.500z';
+const I = { draw: 'M4 20l4.500-1L19 8.500 15.500 5 5 15.500z', undo: 'M9 7L4.500 11.500 9 16M5 11.500h9a5 5 0 0 1 0 10h-2', aim: 'M12 3v4m0 10v4M3 12h4m10 0h4M12 8.500a3.500 3.500 0 1 0 0 7 3.500 3.500 0 0 0 0-7z', link: 'M10 14a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.700-5.700L12 7M14 10a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.700 5.700L12 17', ok: 'M5 12.500l4.500 4.500L19 7.500' };
+const Ico = ({ d }: { d: keyof typeof I }) => <svg className="ico" viewBox="0 0 24 24" aria-hidden="true"><path d={I[d]} /></svg>;
+const Logo = () => <svg className="logo" viewBox="0 0 32 32" aria-hidden="true"><path d="M4 26 12 6l16 5-4 15z" /></svg>;
 const STEPS = ['Site', 'Building', 'Rules']; type Step = 1 | 2 | 3;
 /** Side view of a design, drawn from its real floors. Parking is paler. */
 function Mass({ d }: { d: Design }) {
   const fl = d.buildings.flatMap(b => b.floors), xs = fl.flatMap(f => f.poly.flatMap(r => r.map(p => p[0]))), a = Math.min(...xs), w = Math.max(...xs) - a, k = Math.min(96 / w, 52 / Math.max(48, d.height));
   return <svg className="mass" viewBox="0 0 100 54" aria-hidden="true">{fl.flatMap((f, i) => f.poly.filter(r => ringArea(r) > 0).map((r, j) => { const x = r.map(p => p[0]), l = Math.min(...x), h = Math.max(...x); return <rect key={i + '-' + j} x={50 + (l - a - w / 2) * k} y={53 - f.z1 * k} width={(h - l) * k} height={Math.max(.8, (f.z1 - f.z0) * k - .5)} className={f.parking > f.area / 2 ? 'pk' : ''} />; }))}</svg>;
+}
+/** Every storey as a section through the building: level, use and area. Choosing one cuts the model open there. */
+function Floors({ d, pick, set, low }: { d: Design; pick: Pick | null; set: (p: Pick | null) => void; low: boolean }) {
+  const [tab, setTab] = useState(0), b = Math.min(pick?.b ?? tab, d.buildings.length - 1), B = d.buildings[b], n = B.floors.length, most = Math.max(...B.floors.map(f => f.area)), f = pick && B.floors[pick.i];
+  const step = (k: number) => { const i = pick ? pick.i + k : k > 0 ? 0 : n - 1; set(i < 0 || i >= n ? null : { b, i }); }, name = (s: string) => s[0].toUpperCase() + s.slice(1);
+  const which = d.buildings.length > 1 ? `Block ${String.fromCharCode(65 + b)}, floor` : 'Floor';
+  return <div className={'floors' + (low ? ' low' : '')} role="group" aria-label="Floors">
+    <h2>Floors <small>{f ? '' : 'Pick one to cut it open'}</small>{f && <button onClick={() => set(null)}>Show all</button>}</h2>
+    {d.buildings.length > 1 && <div className="seg s">{d.buildings.map((_, i) => <button key={i} aria-pressed={i === b} onClick={() => { setTab(i); set(null); }}>Block {String.fromCharCode(65 + i)}</button>)}</div>}
+    <ol onKeyDown={e => { const k = e.key === 'ArrowUp' ? 1 : e.key === 'ArrowDown' ? -1 : 0; if (k) { e.preventDefault(); e.stopPropagation(); step(k); } }}>{B.floors.map((x, i) => <li key={i}><button aria-pressed={pick?.i === i} aria-label={`Floor ${i + 1}, ${x.label}, ${n0(x.area)} m²`} onClick={() => set(pick?.i === i ? null : { b, i })}><b>{i + 1}</b><i><u style={{ width: `${x.area / most * 100}%` }}><s style={{ width: `${Math.min(100, x.parking / x.area * 100)}%` }} /></u></i><span>{n0(x.area)}</span></button></li>).reverse()}</ol>
+    {f && pick ? <dl><div className="full"><dt>{which} {pick.i + 1}</dt><dd>{name(f.label)}</dd></div><div><dt>Floor area</dt><dd>{n1(f.area)} m²</dd></div><div><dt>Level</dt><dd>+{n1(f.z0)} m</dd></div><div><dt>Storey height</dt><dd>{(f.z1 - f.z0).toFixed(2)} m</dd></div><div><dt>Parking</dt><dd>{f.parking > .5 ? `${n0(f.parking)} m²` : 'None'}</dd></div></dl> : <p className="key"><i /> Building <i className="pk" /> Parking <span>m²</span></p>}
+    <div className="stepper"><button aria-label="Floor down" onClick={() => step(-1)}>−</button><p>{f && pick ? <><b>{which} {pick.i + 1}, +{n1(f.z0)} m</b>{name(f.label)}, {n0(f.area)} m²</> : <><b>All {n} floors</b>Tap + to cut the building open</>}</p><button aria-label="Floor up" onClick={() => step(1)}>+</button></div>
+  </div>;
 }
 /** Turning the view: buttons, a compass, keys, and a hint until the view has been turned once. */
 function Compass({ sc, hide, plan }: { sc: React.RefObject<Scene | null>; hide: boolean; plan: boolean }) {
@@ -207,9 +239,10 @@ function Compass({ sc, hide, plan }: { sc: React.RefObject<Scene | null>; hide: 
     addEventListener('keydown', k); return () => removeEventListener('keydown', k);
   });
   useEffect(() => { if (hide) sc.current?.orbit(false); }, [hide]);
+  useEffect(() => { const t = setTimeout(() => setTip(false), 12000); return () => clearTimeout(t); }, []);
   if (hide) return null;
   return <div className="view">
-    {tip && !plan && <p className="tip"><span className="mouse">Drag to turn the view. Right-drag to move, scroll to zoom.</span><span className="touch">Drag to turn. Two fingers to move and zoom.</span><button aria-label="Hide this tip" onClick={seen}>×</button></p>}
+    {tip && !plan && <p className="tip"><span className="mouse">Drag to turn the view. Right-drag to move, scroll to zoom.</span><span className="touch">Drag to turn, pinch to zoom</span><button aria-label="Hide this tip" onClick={seen}>×</button></p>}
     <div className="compass" role="toolbar" aria-label="Turn the view"><button aria-label="Turn left" title="Turn left (Q)" onClick={() => turn(-45)}>↺</button><button className="n" aria-label="Face north" title="Face north" onClick={() => turn(-(sc.current?.heading() ?? 0))}><i id="needle"><b>N</b></i></button><button aria-label="Turn right" title="Turn right (E)" onClick={() => turn(45)}>↻</button><button className="orb" aria-pressed={on} onClick={() => { const s = sc.current; if (!s) return; s.onHalt = () => setOn(false); s.orbit(!on); setOn(!on); seen(); }}>{on ? 'Stop' : 'Orbit'}</button></div>
   </div>;
 }
