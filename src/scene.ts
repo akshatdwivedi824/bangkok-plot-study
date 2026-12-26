@@ -5,7 +5,7 @@ import type { Design, Result, Slice } from './engine';
 import type { RuleId } from './engine/rules';
 import { pairs, type SiteData } from './site';
 
-const C = { bg: 0xdfe6e8, ground: 0xe6e2d8, road: 0xfbfaf6, big: 0xffffff, water: 0xa9c6cf, park: 0xc5d2ae, bld: 0xf4f1ea, zone: 0x23404a, plot: 0xd9482b, env: 0x1c7c83, cut: 0xd9482b, green: 0x9db67c, hard: 0xcfcabd, lane: 0xb9b2a2 };
+const C = { bg: 0xdce5e9, ground: 0xd9dcd8, road: 0xf6f7f5, big: 0xffffff, water: 0xa9c6cf, park: 0xc5d2ae, bld: 0xeff0ee, zone: 0x23404a, plot: 0xd9482b, env: 0x1c7c83, cut: 0xd9482b, green: 0x93b377, hard: 0xc6c8c4, lane: 0xaeb3b1 };
 const V3 = THREE.Vector3;
 class Mesher {
   p: number[] = []; n: number[] = []; c: number[] = []; uv: number[] = []; idx: number[] = [];
@@ -47,22 +47,24 @@ export class Scene {
   onFrame: () => void = () => { }; private dirty = 3; private anim: null | ((t: number) => boolean) = null;
   private bl!: { mesh: THREE.Mesh; idx: Uint32Array; rng: { s: number; n: number; ring: Ring; c: Pt }[]; hid: Set<number> };
   private grp = { plot: new THREE.Group(), env: new THREE.Group(), des: new THREE.Group(), site: new THREE.Group(), cut: new THREE.Group() };
-  private mats: Record<string, THREE.Material> = {}; private dead = false;
+  private mats: Record<string, THREE.Material> = {}; private dead = false; private tags: { q: THREE.Mesh; a: number }[] = []; private flip = 9;
   constructor(public el: HTMLElement, d: SiteData) {
     this.r = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }); this.r.setPixelRatio(Math.min(devicePixelRatio, 1.75)); this.r.shadowMap.enabled = true; this.r.shadowMap.type = THREE.PCFSoftShadowMap; this.r.shadowMap.autoUpdate = false; el.prepend(this.r.domElement);
     this.cam = new THREE.PerspectiveCamera(32, 1, 4, 9000); this.cam.up.set(0, 0, 1); this.cam.position.set(-250, -420, 330);
     this.ctl = new MapControls(this.cam, this.r.domElement); Object.assign(this.ctl, { enableDamping: true, dampingFactor: .12, maxPolarAngle: 1.45, minDistance: 40, maxDistance: 3200, zoomToCursor: true }); this.ctl.addEventListener('change', () => this.touch());
     this.s.background = col(C.bg); this.s.fog = new THREE.Fog(C.bg, 1500, 4200);
-    this.s.add(new THREE.HemisphereLight(0xf3f8fa, 0xcfc4b0, 1.9)); this.sun = new THREE.DirectionalLight(0xfff1dc, 2.3); this.sun.castShadow = true; this.sun.shadow.mapSize.set(4096, 4096); this.sun.shadow.bias = -.0004; this.sun.shadow.normalBias = .35; this.s.add(this.sun, this.sun.target);
+    this.s.add(new THREE.HemisphereLight(0xf4f9ff, 0xc9ced0, 1.65)); this.sun = new THREE.DirectionalLight(0xfff4e4, 2.0); this.sun.castShadow = true; this.sun.shadow.mapSize.set(4096, 4096); this.sun.shadow.bias = -.0004; this.sun.shadow.normalBias = .35; this.s.add(this.sun, this.sun.target);
     Object.values(this.grp).forEach(g => this.s.add(g)); this.context(d); this.materials();
-    new ResizeObserver(() => this.size()).observe(el); this.size(); this.focus([[0, 0]]); const loop = (t: number) => { if (this.dead) return; requestAnimationFrame(loop); if (this.anim && !this.anim(t)) this.anim = null; this.ctl.update(); if (this.dirty > 0 || this.anim) { this.dirty--; this.r.render(this.s, this.cam); this.onFrame(); } }; requestAnimationFrame(loop);
+    new ResizeObserver(() => this.size()).observe(el); this.size(); this.focus([[0, 0]]); const loop = (t: number) => { if (this.dead) return; requestAnimationFrame(loop); if (this.anim && !this.anim(t)) this.anim = null; this.ctl.update(); if (this.dirty > 0 || this.anim) { this.dirty--; this.turn(); this.r.render(this.s, this.cam); this.onFrame(); } }; requestAnimationFrame(loop);
   }
+  /** Keep street names the right way up for the current view. */
+  private turn() { const p = this.cam.position, t = this.ctl.target, az = Math.atan2(p.y - t.y, p.x - t.x) + Math.PI / 2; if (Math.abs(az - this.flip) < .02) return; this.flip = az; for (const l of this.tags) l.q.rotation.z = l.a + (Math.cos(l.a - az) < -.05 ? Math.PI : 0); }
   touch() { this.dirty = 2; }
   dispose() { this.dead = true; this.r.dispose(); this.r.domElement.remove(); }
   size() { const w = this.el.clientWidth, h = this.el.clientHeight; if (!w || !h) return; this.r.setSize(w, h); this.cam.aspect = w / h; this.cam.updateProjectionMatrix(); this.touch(); }
   private materials() {
     const L = (o: THREE.MeshLambertMaterialParameters) => new THREE.MeshLambertMaterial(o);
-    this.mats = { home: L({ map: facade('home') }), office: L({ map: facade('office') }), hotel: L({ map: facade('home'), color: 0xf6e6cf }), park: L({ map: facade('park') }), lobby: L({ map: facade('lobby') }), slab: L({ color: 0xfaf7f0 }), roof: L({ color: 0xf0ebe0 }),
+    this.mats = { home: L({ map: facade('home') }), office: L({ map: facade('office') }), hotel: L({ map: facade('home'), color: 0xf6e6cf }), park: L({ map: facade('park') }), lobby: L({ map: facade('lobby') }), slab: L({ color: 0xffffff }), roof: L({ color: 0xf6f3ec }),
       env: new THREE.MeshBasicMaterial({ color: C.env, transparent: true, opacity: .1, depthWrite: false, side: THREE.DoubleSide }), envTop: new THREE.MeshBasicMaterial({ color: C.env, transparent: true, opacity: .045, depthWrite: false, side: THREE.DoubleSide }), envL: new THREE.LineBasicMaterial({ color: C.env, transparent: true, opacity: .32 }), envL2: new THREE.LineBasicMaterial({ color: C.env, transparent: true, opacity: .13 }), far: new THREE.LineBasicMaterial({ color: C.plot }),
       cut: new THREE.MeshBasicMaterial({ color: C.cut, transparent: true, opacity: .2, depthWrite: false, side: THREE.DoubleSide }), cutL: new THREE.LineBasicMaterial({ color: C.cut, transparent: true, opacity: .5 }),
       flat: L({ vertexColors: true }), plotF: new THREE.MeshBasicMaterial({ color: C.plot, transparent: true, opacity: .13, depthWrite: false }), plotL: new THREE.MeshBasicMaterial({ color: C.plot }), tree: L({ color: 0x7d9b5c }), trunk: L({ color: 0x8a7660 }) };
@@ -81,7 +83,7 @@ export class Scene {
     const zm = new THREE.Mesh(new THREE.ShapeGeometry(sh), new THREE.MeshBasicMaterial({ color: C.zone, transparent: true, opacity: .1, depthWrite: false })); zm.position.z = .6; this.s.add(zm);
     const zl = new Mesher(); zl.ribbon([...z, z[0]], 3, .7, col(C.zone)); this.add(zl, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: .55 }), { recv: false });
     // buildings: one mesh, one draw call; hidden ones have their triangles collapsed
-    const m = new Mesher(), rng: Scene['bl']['rng'] = [], top = col(C.bld), t2 = col(0xfffdf8), bot = col(0xcfcabf);
+    const m = new Mesher(), rng: Scene['bl']['rng'] = [], top = col(C.bld), t2 = col(0xfafbfa), bot = col(0xc3c8c9);
     for (const [h, , c] of d.b) { const ring = fix(pairs(c, .1)), s = m.idx.length; if (ring.length < 3) continue; m.wall([ring], 0, h, top, bot); m.tri([ring], h, true, h > 40 ? t2 : top); const b = bounds([ring]); rng.push({ s, n: m.idx.length - s, ring, c: [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2] }); }
     const idx = new Uint32Array(m.idx), mesh = this.add(m, new THREE.MeshLambertMaterial({ vertexColors: true }), { cast: true }); mesh.geometry.setIndex(new THREE.BufferAttribute(idx.slice(), 1)); this.bl = { mesh, idx, rng, hid: new Set() };
     this.labels(d);
@@ -94,7 +96,7 @@ export class Scene {
       if (Math.abs(c[0]) > 1250 || Math.abs(c[1]) > 1450 || seen.some(s => dist(s.p, c) < (s.n === r.n ? 260 : 26))) continue; seen.push({ n: r.n, p: c });
       const cv = document.createElement('canvas'), g = cv.getContext('2d')!, F = '600 40px "Instrument Sans Variable", sans-serif'; g.font = F; cv.width = Math.ceil(g.measureText(r.n).width) + 12; cv.height = 52; g.font = F; g.fillStyle = '#56666c'; g.textBaseline = 'middle'; g.fillText(r.n, 6, 27);
       const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; const hgt = Math.max(5, Math.min(9, r.w * .7)), q = new THREE.Mesh(new THREE.PlaneGeometry(cv.width / 52 * hgt, hgt), new THREE.MeshBasicMaterial({ map: t, transparent: true, depthWrite: false }));
-      let ang = Math.atan2(b[1] - a[1], b[0] - a[0]); if (ang > Math.PI / 2 + .01) ang -= Math.PI; if (ang <= -Math.PI / 2 + .01) ang += Math.PI; q.rotation.z = ang; q.position.set(c[0], c[1], .5); q.renderOrder = 2; this.s.add(q);
+      let ang = Math.atan2(b[1] - a[1], b[0] - a[0]); if (ang > Math.PI / 2 + .01) ang -= Math.PI; if (ang <= -Math.PI / 2 + .01) ang += Math.PI; q.rotation.z = ang; q.position.set(c[0], c[1], .5); q.renderOrder = 2; this.s.add(q); this.tags.push({ q, a: ang });
     }
   }
   /** Existing buildings that touch the plot disappear: the site is taken as cleared. */
@@ -107,10 +109,10 @@ export class Scene {
   }
   shadow() { this.r.shadowMap.needsUpdate = true; this.touch(); }
   private wipe(g: THREE.Group) { g.traverse(o => { const m = o as THREE.Mesh; m.geometry?.dispose(); }); g.clear(); this.touch(); }
-  setPlot(pts: Ring | null, closed: boolean) {
+  setPlot(pts: Ring | null, closed: boolean, over = false) { (this.mats.plotL as THREE.MeshBasicMaterial).depthTest = !over;
     const g = this.grp.plot; this.wipe(g); if (!pts?.length) return; const zoomW = Math.max(.35, Math.min(1.2, this.cam.position.distanceTo(this.ctl.target) / 500));
     if (closed) { const f = new Mesher(); f.tri([fix(pts)], .9, true, col(C.plot)); this.add(f, this.mats.plotF, { recv: false, order: 3 }, g); }
-    if (pts.length > 1) { const l = new Mesher(); l.ribbon(closed ? [...pts, pts[0], pts[1]] : pts, zoomW, 1, col(C.plot)); this.add(l, this.mats.plotL, { recv: false, order: 4 }, g); }
+    if (pts.length > 1) { const l = new Mesher(); l.ribbon(closed ? [...pts, pts[0], pts[1]] : pts, zoomW, 1, col(C.plot)); this.add(l, this.mats.plotL, { recv: false, order: over ? 9 : 4 }, g); }
   }
   private lines(sl: { poly: MPoly; z: number }[], m: THREE.Material, g: THREE.Group) { const p: number[] = []; for (const s of sl) for (const r of s.poly) r.forEach((a, i) => { const b = r[(i + 1) % r.length]; p.push(a[0], a[1], s.z, b[0], b[1], s.z); }); const q = new THREE.BufferGeometry(); q.setAttribute('position', new THREE.Float32BufferAttribute(p, 3)); const l = new THREE.LineSegments(q, m); l.renderOrder = 6; g.add(l); }
   setEnvelope(e: Result['env']['low'] | null, show: boolean) {
@@ -143,9 +145,10 @@ export class Scene {
   }
   aim(pts: Ring) { const b = bounds([pts]), c: Pt = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2], R = Math.max(260, Math.hypot(b[2] - b[0], b[3] - b[1]) * 1.6); if (Math.hypot(this.sun.target.position.x - c[0], this.sun.target.position.y - c[1]) < 25 && this.sun.shadow.camera.right === R) return; this.sun.target.position.set(c[0], c[1], 0); this.sun.position.set(c[0] - 380, c[1] - 420, 620); Object.assign(this.sun.shadow.camera, { left: -R, right: R, top: R, bottom: -R, near: 50, far: 1700 }); this.sun.shadow.camera.updateProjectionMatrix(); this.sun.target.updateMatrixWorld(); this.shadow(); }
   focus(pts: Ring, h = 40, plan = false, ms = 900) {
-    const b = bounds([pts]), c = new V3((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, plan ? 0 : h * .4), R = Math.max(45, Math.hypot(b[2] - b[0], b[3] - b[1]) / 2 + h * .35, h * .62), D = R / Math.sin(16 * Math.PI / 180) * (this.cam.aspect < 1.2 ? 1.5 : 1.12); this.aim(pts);
+    const b = bounds([pts]), c = new V3((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, plan ? 0 : h * .4), R = Math.max(45, Math.hypot(b[2] - b[0], b[3] - b[1]) / 2 + h * .35, h * .62), D = R / Math.sin(16 * Math.PI / 180) * (this.cam.aspect < 1.2 ? 1.5 : .98); this.aim(pts);
     const to = plan ? c.clone().add(new V3(0, -.02 * D, D * .95)) : c.clone().add(new V3(-.52, -.72, .5).normalize().multiplyScalar(D)); this.fly(to, c, ms);
   }
+  goto(p: Pt) { const t = new V3(p[0], p[1], 0); this.fly(new V3(p[0], p[1] - 9, 430), t, 900); }
   tilt(plan: boolean) { const t = this.ctl.target, D = this.cam.position.distanceTo(t); this.fly(plan ? new V3(t.x, t.y - .02 * D, t.z + D) : t.clone().add(new V3(-.52, -.72, .5).normalize().multiplyScalar(D)), t.clone(), 700); }
   zoom(k: number) { const t = this.ctl.target; this.fly(t.clone().add(this.cam.position.clone().sub(t).multiplyScalar(k)), t.clone(), 250); }
   private fly(p: THREE.Vector3, t: THREE.Vector3, ms: number) { if (matchMedia('(prefers-reduced-motion: reduce)').matches) ms = 1; const p0 = this.cam.position.clone(), t0 = this.ctl.target.clone(); let s = 0; this.anim = now => { s ||= now; const k = Math.min(1, (now - s) / ms), e = 1 - Math.pow(1 - k, 3); this.cam.position.lerpVectors(p0, p, e); this.ctl.target.lerpVectors(t0, t, e); this.touch(); return k < 1; }; }

@@ -2,6 +2,7 @@ import { area, dist, inter, ringArea, selfIntersects, type MPoly, type Ring } fr
 import { highAllowed, prepare, region, slices, type Input, type Site, type Slice } from './envelope';
 import { design, type Design, type Rejected } from './designs';
 import { HIGH, USES, Y9, type Klass, type RuleId } from './rules';
+export { prepare as prepareForTest } from './envelope';
 export type { Input, Site, Slice, Design, Rejected };
 
 export interface Envelope { slices: Slice[]; top: number; volume: number; farLevel: number | null }

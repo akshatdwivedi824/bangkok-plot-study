@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Scene } from './scene'; import { client } from './client';
-import { crossing, detect, EXAMPLES, load, pairs, type SiteData } from './site';
+import { crossing, detect, EXAMPLES, load, nearestRoad, pairs, toLocal, type SiteData } from './site';
 import type { Design, Input, Result } from './engine'; import { RULES, USES, roadSetback, type Edge, type RuleId, type Use } from './engine/rules';
 import { dist, ringArea, selfIntersects, type Pt, type Ring } from './engine/geom'; import type { Check } from './engine/check';
 
@@ -45,12 +45,12 @@ export function App() {
   }, [input, zone]);
   useEffect(() => { if (plot && !drag.current) { const h = encode(plot, use, size); if (h !== location.hash) history.replaceState(null, '', h); } }, [plot, use, size]);
   useEffect(() => { const f = () => { const h = decode(location.hash); if (h) { setPlot(h.p); setUse(h.use); setSize(h.size); sc.current?.focus(h.p.pts, 60); } }; addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []);
-  useEffect(() => { const s = sc.current; if (!s) return; if (draw) { s.setPlot(cur ? [...draw, cur] : draw, false); return; } s.setPlot(plot?.pts ?? null, true); if (plot) { setCleared(s.clear(plot.pts).n); if (!drag.current) s.aim(plot.pts); } }, [plot, draw, cur, site]);
+  useEffect(() => { const s = sc.current; if (!s) return; if (draw) { s.setPlot(cur ? [...draw, cur] : draw, false, true); return; } s.setPlot(plot?.pts ?? null, true, plan); if (plot) { setCleared(s.clear(plot.pts).n); if (!drag.current) s.aim(plot.pts); } }, [plot, draw, cur, site, plan]);
   useEffect(() => { const s = sc.current; if (!s) return; const on = !draw && !!res; s.setEnvelope(on ? res!.env[klass] : null, show.env); s.setDesign(on ? design : null, use, show.des, rule); }, [res, design, klass, show, draw, rule]);
   useEffect(() => { const s = sc.current; setCut(null); if (!s) return; if (!rule || !CUTS.includes(rule) || !input || !res || draw) { s.setCut(null); return; } let live = true; ask.current!({ t: 'cut', input, k: klass, rule }, r => { if (live && r) { s.setCut(r); setCut(r.volume); } }); return () => { live = false; }; }, [rule, res, klass, draw]);
 
   // overlay handles follow the camera without re-rendering React
-  const place = useCallback(() => { const s = sc.current, o = ov.current; if (!s || !o) return; for (const el of o.children as unknown as HTMLElement[]) { const p = s.screen([+el.dataset.x!, +el.dataset.y!]); el.style.transform = `translate(${p.x}px,${p.y}px)`; el.style.visibility = p.vis ? 'visible' : 'hidden'; } }, []);
+  const place = useCallback(() => { const s = sc.current, o = ov.current; if (!s || !o) return; for (const el of o.children as unknown as HTMLElement[]) { const p = s.screen([+el.dataset.x!, +el.dataset.y!]); const L = +(el.dataset.l ?? 0), b = L && s.screen([+el.dataset.bx!, +el.dataset.by!]), a = L && s.screen([+el.dataset.ax!, +el.dataset.ay!]); if (a && b && Math.hypot(a.x - b.x, a.y - b.y) < 44) p.vis = false; el.style.transform = `translate(${p.x}px,${p.y}px)`; el.style.visibility = p.vis ? 'visible' : 'hidden'; } }, []);
   useEffect(() => { if (sc.current) sc.current.onFrame = place; place(); });
   const say = (m: string) => { setToast(m); setTimeout(() => setToast(t => t === m ? '' : t), 3500); };
   const commit = (p: Plot) => { if (plot) hist.current.push(plot); if (hist.current.length > 50) hist.current.shift(); setPlot(p); };
@@ -84,6 +84,9 @@ export function App() {
   const cross = useMemo(() => plot && site ? crossing(plot.pts) : null, [plot, site]);
   const A = draw ? Math.abs(ringArea(cur && draw.length > 1 ? [...draw, cur] : draw)) : 0;
   const roads = plot?.edges.flatMap((e, i) => e.kind === 'road' ? [i] : []) ?? [];
+  const near = useMemo(() => plot && site && !roads.length ? nearestRoad(plot.pts) : null, [plot, site]);
+  const names = useMemo(() => { const m = new Map<string, Pt>(); for (const r of site?.roads ?? []) if (r.n && !r.b && r.k !== 'service' && !m.has(r.n)) { const c = pairs(r.c), q = c[c.length >> 1]; if (Math.abs(q[0]) < 1000 && Math.abs(q[1]) < 1250) m.set(r.n, q); } return m; }, [site]);
+  const find = (v: string) => { const g = v.match(/^\s*(-?\d+\.\d+)[,\s]+(-?\d+\.\d+)\s*$/); let p: Pt | undefined = names.get(v); if (g) { const a = +g[1], b = +g[2], lat = Math.min(a, b), lon = Math.max(a, b); p = toLocal(lat, lon); if (Math.hypot(...p) > 2000) return say('That point is outside the area covered here.'); } if (!p) return false; setPlan(true); setSel(null); sc.current?.goto(p); return true; };
 
   if (fail) return <div className="fatal"><h1>Could not start</h1><p>{fail}</p><button className="btn" onClick={() => location.reload()}>Try again</button></div>;
   return <div className={'app' + (draw ? ' drawing' : '')}>
@@ -93,7 +96,7 @@ export function App() {
           {cur && draw.length > 0 && <i data-x={(cur[0] + draw[draw.length - 1][0]) / 2} data-y={(cur[1] + draw[draw.length - 1][1]) / 2}><span className="len live">{n1(dist(cur, draw[draw.length - 1]))} m</span></i>}</>
           : pts.map((p, i) => { const q = pts[(i + 1) % pts.length], e = plot!.edges[i]; return [
             <i key={'v' + i} data-x={p[0]} data-y={p[1]}><button className="hdl" aria-label={`Corner ${i + 1}. Drag to move, double-click to remove.`} title="Drag to move. Double-click to remove." onPointerDown={grab(i, false)} onDoubleClick={() => remove(i)} /></i>,
-            <i key={'m' + i} data-x={(p[0] + q[0]) / 2} data-y={(p[1] + q[1]) / 2}><button className={`len ${e.kind}${sel === i ? ' on' : ''}`} onClick={() => { setSel(i); setTab('left'); }} title="Click to say what this side faces">{n1(dist(p, q))} m</button></i>,
+            <i key={'m' + i} data-l={sel === i ? 0 : 1} data-ax={p[0]} data-ay={p[1]} data-bx={q[0]} data-by={q[1]} data-x={(p[0] + q[0]) / 2} data-y={(p[1] + q[1]) / 2}><button className={`len ${e.kind}${sel === i ? ' on' : ''}`} onClick={() => { setSel(i); setTab('left'); }} title="Click to say what this side faces">{n1(dist(p, q))} m</button></i>,
             sel === i && <i key={'a' + i} data-x={p[0] * .7 + q[0] * .3} data-y={p[1] * .7 + q[1] * .3}><button className="hdl add" aria-label="Drag to add a corner" title="Drag to add a corner" onPointerDown={grab(i, true)} /></i>]; })}
       </div>
       {!site && <div className="load"><b />Loading 14,000 buildings around Saphan Khwai…</div>}
@@ -108,6 +111,7 @@ export function App() {
     {!draw && <nav className="mob"><button aria-pressed={tab === 'left'} onClick={() => setTab(tab === 'left' ? null : 'left')}>Plot</button><button aria-pressed={tab === 'right'} onClick={() => setTab(tab === 'right' ? null : 'right')}>Designs</button></nav>}
 
     {!draw && plot && <aside className={'left' + (tab === 'left' ? ' open' : '')}>
+      <section className="find"><input list="rd" aria-label="Find a street or coordinates" placeholder="Find a street, or paste lat, long" onChange={e => names.has(e.target.value) && find(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { const v = e.currentTarget.value, k = [...names.keys()].find(n => n.toLowerCase().includes(v.trim().toLowerCase())); if (find(v) === false) v.trim() && k ? find(k) : say('No street by that name in this area.'); } }} /><datalist id="rd">{[...names.keys()].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map(n => <option key={n} value={n} />)}</datalist></section>
       <section><h2>Building type</h2><div className="seg" role="radiogroup" aria-label="Building type">{(Object.keys(USES) as Use[]).map(u => <button key={u} role="radio" aria-checked={use === u} onClick={() => { setUse(u); setSize(SIZE[u][0]); }}>{u === 'condo' ? 'Condo' : USES[u].label}</button>)}</div>
         {use !== 'office' && <label className="rng"><span>Average {use === 'condo' ? 'unit' : 'room'} <b>{size} m²</b></span><input type="range" min={SIZE[use][1]} max={SIZE[use][2]} value={size} onChange={e => setSize(+e.target.value)} />{use === 'condo' && <small>{size >= 60 ? 'Units of 60 m² or more need one car space each.' : 'Under 60 m², parking follows floor area instead of units.'}</small>}</label>}</section>
       <section><h2>Plot</h2><p className="big">{n0(Math.abs(ringArea(pts)))} m²<small>{rai(Math.abs(ringArea(pts)))}</small></p>
@@ -125,6 +129,7 @@ export function App() {
 
     {!draw && plot && <aside className={'right' + (tab === 'right' ? ' open' : '')} aria-live="polite">
       {bad ? <section><h2>Cannot study this plot</h2><p className="warn">{bad}</p><button className="btn" onClick={undo} disabled={!hist.current.length}>Undo last change</button></section>
+        : !roads.length ? <section><h2>Which side faces the road?</h2><p className="warn">No side of this plot touches a mapped public road, and the rules depend on it.</p>{near && <><p>The closest is <b>{near.name}</b>, {n0(near.gap)} m from the {n1(dist(pts[near.i], pts[(near.i + 1) % pts.length]))} m side.</p><button className="btn" onClick={() => { setEdge(near.i, { kind: 'road', width: near.width, name: near.name, est: true }); setSel(near.i); }}>Use that side as the road front</button></>}<p className="dim" style={{ marginTop: 10 }}>Or select any side in the list on the left and set it to Road.</p></section>
         : !res ? <section><p className="dim">Working it out…</p></section> : <Results {...{ res, design, use, size, rule, cut, klass, setRule }} onPick={d => { setPick(d.id); }} />}
     </aside>}
     {toast && <div className="toast" role="status">{toast}</div>}
@@ -156,6 +161,6 @@ function Schedule({ d }: { d: Design; use: Use }) {
   const rows: { b: number; from: number; to: number; area: number; label: string; n: number; pk: number }[] = [];
   d.buildings.forEach((b, bi) => b.floors.forEach((f, i) => { const l = rows[rows.length - 1], t = +f.area.toFixed(1); if (l && l.b === bi && l.area === t && l.label === f.label && Math.abs(l.pk / l.n - f.parking) < .1) { l.to = i + 1; l.n++; l.pk += f.parking; } else rows.push({ b: bi, from: i + 1, to: i + 1, area: t, label: f.label, n: 1, pk: f.parking }); }));
   const multi = d.buildings.length > 1;
-  return <table><thead><tr><th>Floor</th><th>Use</th><th>Each</th><th>Total m²</th></tr></thead><tbody>{rows.map((r, i) => <tr key={i}><td>{multi && `${String.fromCharCode(65 + r.b)} `}{r.from === r.to ? r.from : `${r.from}–${r.to}`}</td><td>{r.label}</td><td>{n1(r.area)}</td><td>{n1(r.area * r.n)}</td></tr>)}</tbody>
-    <tfoot><tr><td colSpan={3}>All floors</td><td>{n1(d.gfa)}</td></tr><tr><td colSpan={3}>of which parking ({d.cars} cars at 30 m²)</td><td>{n1(d.parking)}</td></tr></tfoot></table>;
+  return <table><thead><tr><th>Floor</th><th>Use</th><th>Each</th><th>Total m²</th></tr></thead><tbody>{rows.map((r, i) => <tr key={i}><td>{multi && `${String.fromCharCode(65 + r.b)} `}{r.from === r.to ? r.from : `${r.from}–${r.to}`}</td><td>{r.label[0].toUpperCase() + r.label.slice(1)}</td><td>{n1(r.area)}</td><td>{n1(r.area * r.n)}</td></tr>)}</tbody>
+    <tfoot><tr><td colSpan={3}>All floors</td><td>{n1(rows.reduce((s, r) => s + r.area * r.n, 0))}</td></tr><tr><td colSpan={3}>of which parking ({d.cars} cars at 30 m²)</td><td>{n1(d.parking)}</td></tr></tfoot></table>;
 }

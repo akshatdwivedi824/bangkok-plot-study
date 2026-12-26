@@ -1,5 +1,5 @@
 import { solve } from '../src/engine'; import type { Edge, Use } from '../src/engine/rules'; import { selfIntersects, type Ring } from '../src/engine/geom';
-let sd = 7; export const rnd = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
+let sd = 7; export const seed = (n: number) => { sd = n; }; export const rnd = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
 export function plot(R: number): Ring { for (;;) { const n = 3 + Math.floor(rnd() * 7), as = Array.from({ length: n }, () => rnd() * 6.283).sort((a, b) => a - b), r = as.map(a => { const q = R * (.45 + rnd() * .75); return [Math.cos(a) * q, Math.sin(a) * q * (.6 + rnd() * .6)] as [number, number]; }); if (!selfIntersects(r)) return r; } }
 export function sample() {
   const pts = plot(12 + rnd() * 60), n = pts.length, use = (['condo', 'hotel', 'office'] as Use[])[Math.floor(rnd() * 3)], w = [4, 6, 8, 10, 12, 16, 18, 24, 30][Math.floor(rnd() * 9)];

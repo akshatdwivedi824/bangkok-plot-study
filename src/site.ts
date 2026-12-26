@@ -34,3 +34,11 @@ export function crossing(pts: Ring): string | null {
 }
 
 export const EXAMPLES: { name: string; note: string; pts: Ring }[] = [{"name": "Sutthisan Road", "note": "Corner lot, 6 sides", "pts": [[603.7, 348.1], [728.5, 355.0], [726.7, 317.8], [699.2, 316.4], [667.5, 315.0], [636.3, 332.7]]}, {"name": "Vibhavadi Road", "note": "Irregular lot, wide road", "pts": [[847.3, 360.6], [876.7, 363.0], [863.1, 282.8], [849.6, 284.2], [839.9, 296.8], [849.2, 302.4], [848.2, 321.0], [839.9, 328.5]]}, {"name": "Phahon Yothin Soi 14", "note": "Quiet soi", "pts": [[40.9, -158.6], [93.2, -155.5], [95.0, -205.5], [46.4, -199.1]]}, {"name": "Soi corner", "note": "Two sois, L-shaped", "pts": [[-78.6, -23.2], [-31.4, -22.7], [-31.4, -34.1], [-17.7, -34.5], [-17.7, -60.0], [-63.6, -52.7], [-78.6, -47.3]]}];
+/** WGS84 to local metres. A straight-line fit to UTM 47N, good to a few centimetres across the zone. */
+export const toLocal = (lat: number, lon: number): Pt => { const x = lon - 100.553, y = lat - 13.786; return [108125.448 * x + -715.195 * y + 0.053, 699.007 * x + 110629.413 * y + 0.457]; };
+/** Closest public road to any side, for plots drawn a little short of the street. */
+export function nearestRoad(pts: Ring): { i: number; name: string; width: number; gap: number } | null {
+  let b: { i: number; name: string; width: number; gap: number } | null = null;
+  pts.forEach((a, i) => { const c = pts[(i + 1) % pts.length], m: Pt = [(a[0] + c[0]) / 2, (a[1] + c[1]) / 2], u = unit(sub(c, a)); for (const g of segs) { if (!PUBLIC.has(g.r.k) || g.r.p || Math.abs(dot(unit(sub(g.b, g.a)), u)) < .7) continue; const gap = Math.max(0, ptSeg(m, g.a, g.b).d - g.r.w / 2); if (gap < 60 && (!b || gap < b.gap)) b = { i, name: g.r.n || 'an unnamed soi', width: rowOf(g.r), gap }; } });
+  return b;
+}

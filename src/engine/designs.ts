@@ -1,4 +1,4 @@
-import { type MPoly, type Pt, area, band, bounds, box, diff, halfPlane, inter, longestRun, offset, open, parts, polySeg, rot, sub, union, unit, unrot, dot } from './geom';
+import { type MPoly, type Pt, area, band, bounds, box, diff, inside, ptSeg, halfPlane, inter, longestRun, offset, open, parts, polySeg, rot, sub, union, unit, unrot, dot } from './geom';
 import { edgeLen, highAllowed, region, type Input, type Site } from './envelope';
 import { HIGH, PARK, USES, Y9, carsFor, unitsFor, type Klass, type RuleId } from './rules';
 import { check, type Check } from './check';
@@ -33,8 +33,22 @@ function gate(s: Site, foot: MPoly): MPoly {
   let b = { d: Infinity, p: [0, 0] as Pt, q: [0, 0] as Pt };
   const list = s.access.edges.length ? s.access.edges : s.roads;
   for (const i of list) { const k = polySeg(foot, s.pts[i], s.pts[(i + 1) % s.pts.length]); if (k.d < b.d) b = k; }
-  return b.d > 0.05 && b.d < Infinity ? inter(band([b.p, b.q], 3, true), s.plot) : [];
+  if (!(b.d > 0.05 && b.d < Infinity)) return []; const st = band([b.p, b.q], 3, true);
+  if (b.d < 8 || area(diff(st, s.plot)) < Math.min(6, area(st) * .1)) return inter(st, s.plot);
+  const r = route(s, foot, list); return r ? inter(offset(union(...r.slice(1).map((q, i) => band([r[i], q], 3))), 0), s.plot) : inter(st, s.plot);
 }
+/** Driveway around a bend: shortest grid path from the road to the building, 3 m clear of the boundary. */
+function route(s: Site, foot: MPoly, edges: number[]): Pt[] | null {
+  const G = Math.max(.7, Math.sqrt(s.area / 14000)), core = offset(s.plot, -2.6); if (!core.length) return null; const [x0, y0, x1, y1] = bounds(s.plot), W = Math.ceil((x1 - x0) / G) + 1, H = Math.ceil((y1 - y0) / G) + 1, at = (k: number): Pt => [x0 + (k % W) * G, y0 + Math.floor(k / W) * G];
+  if (W * H > 90000) return null; const prev = new Int32Array(W * H).fill(-2), q: number[] = [];
+  for (let k = 0; k < W * H; k++) { const p = at(k); if (inside(p, core) && edges.some(i => ptSeg(p, s.pts[i], s.pts[(i + 1) % s.pts.length]).d < 4.8)) { prev[k] = -1; q.push(k); } }
+  for (let h = 0; h < q.length; h++) { const k = q[h], p = at(k);
+    if (polySeg(foot, p, p).d < 3.4) { const out: Pt[] = [p]; let c = k; while (prev[c] >= 0) { c = prev[c]; out.push(at(c)); } let e: Pt = p, bd = Infinity; const l = out[out.length - 1]; for (const i of edges) { const z = ptSeg(l, s.pts[i], s.pts[(i + 1) % s.pts.length]); if (z.d < bd) { bd = z.d; e = z.q; } } out.push(e); return pull(out, core); }
+    const x = k % W; for (const n of [k - W, k + W, x ? k - 1 : -1, x < W - 1 ? k + 1 : -1]) if (n >= 0 && n < W * H && prev[n] === -2 && inside(at(n), core)) { prev[n] = k; q.push(n); } }
+  return null;
+}
+/** Straighten a grid path wherever the direct line stays inside. */
+function pull(p: Pt[], m: MPoly): Pt[] { const out = [p[0]]; let i = 0; while (i < p.length - 1) { let j = p.length - 1; for (; j > i + 1; j--) { const a = p[i], b = p[j], n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1])); let ok = true; for (let k = 1; k < n && ok; k++) ok = inside([a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n], m) || (j === p.length - 1 && k > n - 5); if (ok) break; } out.push(p[j]); i = j; } return out; }
 function sitePlan(s: Site, foot: MPoly, k: Klass) {
   const lane = k === 'high' ? inter(offset(foot, HIGH.laneW, true), s.plot) : [], apron = k === 'high' ? lane : inter(offset(foot, 1.2), s.plot);
   const hard = diff(union(apron, gate(s, foot)), foot);
