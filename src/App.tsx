@@ -34,7 +34,7 @@ export function App() {
   useEffect(() => {
     let s: Scene | null = null, off = false; ask.current = client();
     (async () => {
-      try { const [d] = await Promise.all([load(), Promise.race([document.fonts.load('600 40px "Instrument Sans Variable"').catch(() => 0), new Promise(r => setTimeout(r, 1500))])]); if (off) return; s = new Scene(host.current!, d); sc.current = s; const h = decode(location.hash), p = h?.p ?? make(EXAMPLES[0].pts); if (h) { setUse(h.use); setSize(h.size); } setSite(d); setPlot(p); s.focus(p.pts, 60, false, 1); }
+      try { const [d] = await Promise.all([load(), Promise.race([document.fonts.load('600 40px "Instrument Sans Variable"').catch(() => 0), new Promise(r => setTimeout(r, 1500))])]); if (off) return; s = new Scene(host.current!, d); sc.current = s; const h = decode(location.hash), p = h?.p ?? make(EXAMPLES[0].pts); if (h) { setUse(h.use); setSize(h.size); } sessionStorage.removeItem('r'); setSite(d); setPlot(p); s.focus(p.pts, 60, false, 1); }
       catch (e) { setFail(/WebGL/i.test(String(e)) ? 'This browser has 3D graphics (WebGL) switched off. Turn on hardware acceleration and reload.' : String((e as Error).message ?? e)); }
     })(); return () => { off = true; s?.dispose(); };
   }, []);
