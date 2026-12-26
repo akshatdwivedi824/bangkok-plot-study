@@ -41,7 +41,7 @@ export function trimToRoads(pts: Ring, streets: Street[]): Ring | null {
   return onRoad(r, streets) || selfIntersects(r) ? null : r; // null: the road lies inside the plot, so no single cut clears it
 }
 export function solve(inp: Input, zone?: Ring): Result {
-  const t = performance.now(), road = onRoad(inp.pts, inp.streets), bad = invalid(inp.pts, zone) ?? (road ? (road.through ? `${road.name[0].toUpperCase() + road.name.slice(1)} runs through this plot.` : `${Math.round(road.area)} m² of this plot lies on ${road.name}.`) + ' A public road cannot be built over, so there is nothing to study until the outline is clear of it.' : null), none: Envelope = { slices: [], top: 0, volume: 0, farLevel: null };
+  const t = performance.now(), wrong = invalid(inp.pts, zone), road = wrong ? undefined : onRoad(inp.pts, inp.streets), bad = wrong ?? (road ? (road.through ? `${road.name[0].toUpperCase() + road.name.slice(1)} runs through this plot.` : `${Math.round(road.area)} m² of this plot lies on ${road.name}.`) + ' A public road cannot be built over, so there is nothing to study until the outline is clear of it.' : null), none: Envelope = { slices: [], top: 0, volume: 0, farLevel: null };
   if (bad) return { error: bad, road, warnings: [], area: Math.abs(ringArea(inp.pts)), frontage: 0, row: 0, station: Infinity, high: false, maxGfa: 0, env: { low: none, high: none }, designs: [], rejected: [], ms: 0 };
   const s = prepare(inp), high = highAllowed(s), { designs, rejected } = design(s, inp), warnings: string[] = [];
   const low = envelope(s, inp, 'low'), hi = high ? envelope(s, inp, 'high') : none;

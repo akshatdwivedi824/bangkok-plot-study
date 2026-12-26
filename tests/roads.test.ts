@@ -20,3 +20,7 @@ it('a width the user set survives a new look at the sides', () => {
   expect(redetect(p, e, p.map(() => null))[i].edge.width).toBe(20);
 });
 it('a better site almost never gives a smaller building', () => { const m = mono(90); expect(m.road.length + m.plot.length).toBeLessThanOrEqual(3); }, 60000);
+it('a plot outside the zone is not offered a road trim', () => {
+  const rd = site.roads.find(r => PUBLIC.has(r.k) && !r.b && !r.p && pairs(r.c).every(p => !inside(p, [zone])))!, [x, y] = pairs(rd.c)[0], pts: Ring = [[x - 20, y - 20], [x + 20, y - 20], [x + 20, y + 20], [x - 20, y + 20]];
+  expect(onRoad(pts, streetsNear(pts))).toBeDefined(); const { r } = run(pts); expect(r.error).toMatch(/outside zone/); expect(r.road).toBeUndefined();
+});
