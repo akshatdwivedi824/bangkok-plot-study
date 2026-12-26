@@ -9,7 +9,10 @@ export const PUBLIC = new Set(['trunk', 'primary', 'secondary', 'tertiary', 'res
 export const rowOf = (r: Road) => r.n === 'Vibhavadi Rangsit Road' ? 60 : Math.max(3, r.w);
 let segs: { a: Pt; b: Pt; r: Road }[] = [], canals: { a: Pt; b: Pt; n: string }[] = [];
 export async function load(): Promise<SiteData> {
-  const r = await fetch('/data/site.json'); if (!r.ok) throw new Error('Site data did not load (' + r.status + ').'); const d: SiteData = await r.json();
+  let d: SiteData | null = null;
+  for (let i = 0; i < 3 && !d; i++) try { const r = await fetch('/data/site.json', { signal: AbortSignal.timeout(15000 + i * 15000) }); if (r.ok) d = await r.json(); } catch { /* try again */ }
+  if (!d) throw new Error('The map data did not load. Check the connection and try again.');
+  segs = []; canals = [];
   for (const x of d.roads) if (!x.b) { const p = pairs(x.c); for (let i = 1; i < p.length; i++) segs.push({ a: p[i - 1], b: p[i], r: x }); }
   for (const x of d.water) if (x.line) { const p = pairs(x.c); for (let i = 1; i < p.length; i++) canals.push({ a: p[i - 1], b: p[i], n: x.n }); }
   return d;

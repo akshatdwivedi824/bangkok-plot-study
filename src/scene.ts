@@ -49,7 +49,7 @@ export class Scene {
   private grp = { plot: new THREE.Group(), env: new THREE.Group(), des: new THREE.Group(), site: new THREE.Group(), cut: new THREE.Group() };
   private mats: Record<string, THREE.Material> = {}; private dead = false; private tags: { q: THREE.Mesh; a: number }[] = []; private flip = 9;
   constructor(public el: HTMLElement, d: SiteData) {
-    this.r = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }); this.r.setPixelRatio(Math.min(devicePixelRatio, 1.75)); this.r.shadowMap.enabled = true; this.r.shadowMap.type = THREE.PCFSoftShadowMap; this.r.shadowMap.autoUpdate = false; el.prepend(this.r.domElement);
+    this.r = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }); this.r.setPixelRatio(Math.min(devicePixelRatio, 1.75)); this.r.shadowMap.enabled = true; this.r.shadowMap.type = THREE.PCFShadowMap; this.r.shadowMap.autoUpdate = false; el.prepend(this.r.domElement);
     this.cam = new THREE.PerspectiveCamera(32, 1, 4, 9000); this.cam.up.set(0, 0, 1); this.cam.position.set(-250, -420, 330);
     this.ctl = new MapControls(this.cam, this.r.domElement); Object.assign(this.ctl, { enableDamping: true, dampingFactor: .12, maxPolarAngle: 1.45, minDistance: 40, maxDistance: 3200, zoomToCursor: true }); this.ctl.addEventListener('change', () => this.touch());
     this.s.background = col(C.bg); this.s.fog = new THREE.Fog(C.bg, 1500, 4200);
