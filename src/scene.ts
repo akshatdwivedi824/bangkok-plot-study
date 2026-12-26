@@ -5,7 +5,9 @@ import type { Design, Result, Slice } from './engine';
 import type { RuleId } from './engine/rules';
 import { pairs, type SiteData } from './site';
 
-const C = { bg: 0xdce5e9, ground: 0xd9dcd8, road: 0xf6f7f5, big: 0xffffff, water: 0xa9c6cf, park: 0xc5d2ae, bld: 0xeff0ee, zone: 0x23404a, plot: 0xd9482b, env: 0x1c7c83, cut: 0xd9482b, green: 0x93b377, hard: 0xc6c8c4, lane: 0xaeb3b1 };
+/** Quiet daylight colours, so the neighbourhood reads as a real place and the study plot still stands out. */
+const TINT = [0xfaf4e8, 0xf6e3cb, 0xf3d3bd, 0xe9eef0, 0xf8ecd2, 0xdfe7dc];
+const C = { bg: 0xcfe6f2, ground: 0xe4e2d6, road: 0xffffff, big: 0xffffff, water: 0x6db8d6, park: 0x9ccb7a, bld: 0xfaf4e8, zone: 0x23404a, plot: 0xe0481f, env: 0x2f6fed, cut: 0xd9482b, green: 0x93b377, hard: 0xc6c8c4, lane: 0xaeb3b1 };
 const V3 = THREE.Vector3;
 class Mesher {
   p: number[] = []; n: number[] = []; c: number[] = []; uv: number[] = []; idx: number[] = [];
@@ -51,17 +53,30 @@ export class Scene {
   constructor(public el: HTMLElement, d: SiteData) {
     this.r = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' }); this.r.setPixelRatio(Math.min(devicePixelRatio, 1.75)); this.r.shadowMap.enabled = true; this.r.shadowMap.type = THREE.PCFShadowMap; this.r.shadowMap.autoUpdate = false; el.prepend(this.r.domElement);
     this.cam = new THREE.PerspectiveCamera(32, 1, 4, 9000); this.cam.up.set(0, 0, 1); this.cam.position.set(-250, -420, 330);
-    this.ctl = new MapControls(this.cam, this.r.domElement); Object.assign(this.ctl, { enableDamping: true, dampingFactor: .12, maxPolarAngle: 1.45, minDistance: 40, maxDistance: 3200, zoomToCursor: true }); this.ctl.addEventListener('change', () => this.touch());
+    this.ctl = new MapControls(this.cam, this.r.domElement); Object.assign(this.ctl, { enableDamping: true, dampingFactor: .12, maxPolarAngle: 1.45, minDistance: 40, maxDistance: 3200, zoomToCursor: true }); this.steer(false); this.ctl.addEventListener('start', () => { this.stop(); this.halt(); }); this.ctl.addEventListener('change', () => this.touch());
     this.s.background = col(C.bg); this.s.fog = new THREE.Fog(C.bg, 1500, 4200);
-    this.s.add(new THREE.HemisphereLight(0xf4f9ff, 0xc9ced0, 1.65)); this.sun = new THREE.DirectionalLight(0xfff4e4, 2.0); this.sun.castShadow = true; this.sun.shadow.mapSize.set(4096, 4096); this.sun.shadow.bias = -.0004; this.sun.shadow.normalBias = .35; this.s.add(this.sun, this.sun.target);
+    this.s.add(new THREE.HemisphereLight(0xf4f9ff, 0xc9ced0, 1.65)); this.sun = new THREE.DirectionalLight(0xfff0d8, 2.2); this.sun.castShadow = true; this.sun.shadow.mapSize.set(4096, 4096); this.sun.shadow.bias = -.0004; this.sun.shadow.normalBias = .35; this.s.add(this.sun, this.sun.target);
     Object.values(this.grp).forEach(g => this.s.add(g)); this.context(d); this.materials();
-    new ResizeObserver(() => this.size()).observe(el); this.size(); this.focus([[0, 0]]); const loop = (t: number) => { if (this.dead) return; requestAnimationFrame(loop); if (this.anim && !this.anim(t)) this.anim = null; this.ctl.update(); if (this.dirty > 0 || this.anim) { this.dirty--; this.turn(); this.r.render(this.s, this.cam); this.onFrame(); } }; requestAnimationFrame(loop);
+    new ResizeObserver(() => this.size()).observe(el); this.size(); this.focus([[0, 0]]); const loop = (t: number) => { if (this.dead) return; requestAnimationFrame(loop); if (this.anim && !this.anim(t)) this.anim = null; if (this.auto) { this.turnBy(Math.min(50, t - this.last) * .00013); this.touch(); } this.last = t; this.ctl.update(); if (this.dirty > 0 || this.anim) { this.dirty--; this.turn(); this.r.render(this.s, this.cam); this.onFrame(); } }; requestAnimationFrame(loop);
   }
   /** Keep street names the right way up for the current view. */
   private turn() { const p = this.cam.position, t = this.ctl.target, az = Math.atan2(p.y - t.y, p.x - t.x) + Math.PI / 2; if (Math.abs(az - this.flip) < .02) return; this.flip = az; for (const l of this.tags) l.q.rotation.z = l.a + (Math.cos(l.a - az) < -.05 ? Math.PI : 0); }
   touch() { this.dirty = 2; }
+  /** Dragging turns the 3D view, but slides the flat map. */
+  private steer(plan: boolean) { this.ctl.mouseButtons = { LEFT: plan ? THREE.MOUSE.PAN : THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: plan ? THREE.MOUSE.ROTATE : THREE.MOUSE.PAN }; this.ctl.touches = { ONE: plan ? THREE.TOUCH.PAN : THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN }; }
+  private auto = false; private last = 0; onHalt: () => void = () => { };
+  orbit(on: boolean) { if (!on) return this.halt(); this.stop(); this.auto = true; }
+  private halt() { if (this.auto) { this.auto = false; this.onHalt(); } }
+  private turnBy(a: number) { const t = this.ctl.target; this.cam.position.sub(t).applyAxisAngle(new V3(0, 0, 1), a).add(t); }
+  /** Turn around the plot by a number of degrees. */
+  spin(deg: number) { this.halt(); const all = deg * Math.PI / 180, ms = this.calm() ? 1 : 450; let s = 0, done = 0; this.anim = now => { s ||= now; const k = Math.min(1, (now - s) / ms), e = all * (1 - Math.pow(1 - k, 3)); this.turnBy(e - done); done = e; this.touch(); return k < 1; }; }
+  /** Degrees between the top of the screen and north. */
+  heading() { const p = this.cam.position, t = this.ctl.target, a = (Math.atan2(p.y - t.y, p.x - t.x) + Math.PI / 2) * 180 / Math.PI; return a > 180 ? a - 360 : a; }
+  private calm() { return matchMedia('(prefers-reduced-motion: reduce)').matches; }
+  /** Pixels hidden behind the panel at the left and the bottom. The model is centred in what is left. */
+  cover: () => [number, number] = () => [0, 0];
   dispose() { this.dead = true; this.r.dispose(); this.r.domElement.remove(); }
-  size() { const w = this.el.clientWidth, h = this.el.clientHeight; if (!w || !h) return; this.r.setSize(w, h); this.cam.aspect = w / h; this.cam.updateProjectionMatrix(); this.touch(); }
+  size() { const w = this.el.clientWidth, h = this.el.clientHeight; if (!w || !h) return; this.r.setSize(w, h); this.cam.aspect = w / h; const [l, b] = this.cover(); if (l || b) this.cam.setViewOffset(w, h, -l / 2, b / 2, w, h); else this.cam.clearViewOffset(); this.cam.updateProjectionMatrix(); this.touch(); }
   private materials() {
     const L = (o: THREE.MeshLambertMaterialParameters) => new THREE.MeshLambertMaterial(o);
     this.mats = { home: L({ map: facade('home') }), office: L({ map: facade('office') }), hotel: L({ map: facade('home'), color: 0xf6e6cf }), park: L({ map: facade('park') }), lobby: L({ map: facade('lobby') }), slab: L({ color: 0xffffff }), roof: L({ color: 0xf6f3ec }),
@@ -83,8 +98,8 @@ export class Scene {
     const zm = new THREE.Mesh(new THREE.ShapeGeometry(sh), new THREE.MeshBasicMaterial({ color: C.zone, transparent: true, opacity: .1, depthWrite: false })); zm.position.z = .6; this.s.add(zm);
     const zl = new Mesher(); zl.ribbon([...z, z[0]], 3, .7, col(C.zone)); this.add(zl, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: .55 }), { recv: false });
     // buildings: one mesh, one draw call; hidden ones have their triangles collapsed
-    const m = new Mesher(), rng: Scene['bl']['rng'] = [], top = col(C.bld), t2 = col(0xfafbfa), bot = col(0xc3c8c9);
-    for (const [h, , c] of d.b) { const ring = fix(pairs(c, .1)), s = m.idx.length; if (ring.length < 3) continue; m.wall([ring], 0, h, top, bot); m.tri([ring], h, true, h > 40 ? t2 : top); const b = bounds([ring]); rng.push({ s, n: m.idx.length - s, ring, c: [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2] }); }
+    const m = new Mesher(), rng: Scene['bl']['rng'] = [], tint = TINT.map(col), bot = col(0xd9cdbb);
+    for (const [h, , c] of d.b) { const ring = fix(pairs(c, .1)), s = m.idx.length; if (ring.length < 3) continue; const top = tint[(rng.length * 7 + ring.length) % tint.length]; m.wall([ring], 0, h, top, bot); m.tri([ring], h, true, top); const b = bounds([ring]); rng.push({ s, n: m.idx.length - s, ring, c: [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2] }); }
     const idx = new Uint32Array(m.idx), mesh = this.add(m, new THREE.MeshLambertMaterial({ vertexColors: true }), { cast: true }); mesh.geometry.setIndex(new THREE.BufferAttribute(idx.slice(), 1)); this.bl = { mesh, idx, rng, hid: new Set() };
     this.labels(d);
   }
@@ -145,13 +160,13 @@ export class Scene {
   }
   aim(pts: Ring) { const b = bounds([pts]), c: Pt = [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2], R = Math.max(260, Math.hypot(b[2] - b[0], b[3] - b[1]) * 1.6); if (Math.hypot(this.sun.target.position.x - c[0], this.sun.target.position.y - c[1]) < 25 && this.sun.shadow.camera.right === R) return; this.sun.target.position.set(c[0], c[1], 0); this.sun.position.set(c[0] - 380, c[1] - 420, 620); Object.assign(this.sun.shadow.camera, { left: -R, right: R, top: R, bottom: -R, near: 50, far: 1700 }); this.sun.shadow.camera.updateProjectionMatrix(); this.sun.target.updateMatrixWorld(); this.shadow(); }
   focus(pts: Ring, h = 40, plan = false, ms = 900) {
-    const b = bounds([pts]), c = new V3((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, plan ? 0 : h * .4), R = Math.max(45, Math.hypot(b[2] - b[0], b[3] - b[1]) / 2 + h * .35, h * .62), D = R / Math.sin(16 * Math.PI / 180) * (this.cam.aspect < 1.2 ? 1.5 : .98); this.aim(pts);
+    const b = bounds([pts]), c = new V3((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, plan ? 0 : h * .4), R = Math.max(45, Math.hypot(b[2] - b[0], b[3] - b[1]) / 2 + h * .35, h * .62), [l, bt] = this.cover(), W = this.el.clientWidth - l, H = this.el.clientHeight - bt, D = R / Math.sin(16 * Math.PI / 180) * Math.max(.98, .98 * H / Math.max(1, W)) * this.el.clientHeight / Math.max(1, H); this.aim(pts); this.steer(plan);
     const to = plan ? c.clone().add(new V3(0, -.02 * D, D * .95)) : c.clone().add(new V3(-.52, -.72, .5).normalize().multiplyScalar(D)); this.fly(to, c, ms);
   }
-  goto(p: Pt) { const t = new V3(p[0], p[1], 0); this.fly(new V3(p[0], p[1] - 9, 430), t, 900); }
-  tilt(plan: boolean) { const t = this.ctl.target, D = this.cam.position.distanceTo(t); this.fly(plan ? new V3(t.x, t.y - .02 * D, t.z + D) : t.clone().add(new V3(-.52, -.72, .5).normalize().multiplyScalar(D)), t.clone(), 700); }
+  goto(p: Pt) { this.steer(true); const t = new V3(p[0], p[1], 0); this.fly(new V3(p[0], p[1] - 9, 430), t, 900); }
+  tilt(plan: boolean) { this.steer(plan); const t = this.ctl.target, D = this.cam.position.distanceTo(t); this.fly(plan ? new V3(t.x, t.y - .02 * D, t.z + D) : t.clone().add(new V3(-.52, -.72, .5).normalize().multiplyScalar(D)), t.clone(), 700); }
   zoom(k: number) { const t = this.ctl.target; this.fly(t.clone().add(this.cam.position.clone().sub(t).multiplyScalar(k)), t.clone(), 250); }
-  private fly(p: THREE.Vector3, t: THREE.Vector3, ms: number) { if (matchMedia('(prefers-reduced-motion: reduce)').matches) ms = 1; const p0 = this.cam.position.clone(), t0 = this.ctl.target.clone(); let s = 0; this.anim = now => { s ||= now; const k = Math.min(1, (now - s) / ms), e = 1 - Math.pow(1 - k, 3); this.cam.position.lerpVectors(p0, p, e); this.ctl.target.lerpVectors(t0, t, e); this.touch(); return k < 1; }; }
+  private fly(p: THREE.Vector3, t: THREE.Vector3, ms: number) { this.halt(); if (this.calm()) ms = 1; const p0 = this.cam.position.clone(), t0 = this.ctl.target.clone(); let s = 0; this.anim = now => { s ||= now; const k = Math.min(1, (now - s) / ms), e = 1 - Math.pow(1 - k, 3); this.cam.position.lerpVectors(p0, p, e); this.ctl.target.lerpVectors(t0, t, e); this.touch(); return k < 1; }; }
   stop() { this.anim = null; }
   ground(x: number, y: number): Pt | null { const r = this.r.domElement.getBoundingClientRect(), v = new THREE.Vector2((x - r.left) / r.width * 2 - 1, -(y - r.top) / r.height * 2 + 1), c = new THREE.Raycaster(); c.setFromCamera(v, this.cam); const o = c.ray.origin, d = c.ray.direction; if (d.z > -.02) return null; const t = (1 - o.z) / d.z; return [o.x + d.x * t, o.y + d.y * t]; }
   screen(p: Pt, z = 1): Overlay { const v = new V3(p[0], p[1], z).project(this.cam); return { x: (v.x + 1) / 2 * this.el.clientWidth, y: (1 - v.y) / 2 * this.el.clientHeight, vis: v.z < 1 && v.z > -1 }; }

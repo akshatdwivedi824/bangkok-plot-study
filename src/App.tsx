@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Scene } from './scene'; import { client } from './client';
 import { detect, EXAMPLES, load, nearestRoad, pairs, redetect, streetsNear, toLocal, type SiteData } from './site';
 import { onRoad, trimToRoads, type Design, type Input, type Result } from './engine'; import { RULES, USES, roadSetback, type Edge, type RuleId, type Use } from './engine/rules';
-import { dist, rai, ringArea, selfIntersects, type Pt, type Ring } from './engine/geom'; import type { Check } from './engine/check';
+import { dist, inside, rai, ringArea, selfIntersects, type Pt, type Ring } from './engine/geom'; import type { Check } from './engine/check';
+import { places, suggest, type Place } from './search';
 
 const n0 = (v: number) => Math.round(v).toLocaleString('en-US'), n1 = (v: number) => v.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const CUTS: RuleId[] = ['roadSetback', 'boundary', 'plane', 'canal', 'splay'], KL = { road: 'Road', neighbour: 'Neighbour', canal: 'Canal' } as const, SIZE: Record<Use, [number, number, number]> = { condo: [35, 22, 120], hotel: [28, 18, 60], office: [100, 100, 100] };
@@ -24,7 +25,8 @@ export function App() {
   const [plot, setPlot] = useState<Plot | null>(null), [use, setUse] = useState<Use>('condo'), [size, setSize] = useState(35);
   const [draw, setDraw] = useState<Ring | null>(null), [cur, setCur] = useState<Pt | null>(null), [bad, setBad] = useState(''), [road, setRoad] = useState(false);
   const [res, setRes] = useState<Result | null>(null), [pick, setPick] = useState('tower'), [rule, setRule] = useState<RuleId | null>(null), [cut, setCut] = useState<number | null>(null);
-  const [show, setShow] = useState({ env: true, des: true }), [plan, setPlan] = useState(false), [sel, setSel] = useState<number | null>(null), [cleared, setCleared] = useState(0), [toast, setToast] = useState(''), [tab, setTab] = useState<'left' | 'right' | null>(null);
+  const [show, setShow] = useState({ env: true, des: true }), [plan, setPlan] = useState(false), [sel, setSel] = useState<number | null>(null), [cleared, setCleared] = useState(0), [toast, setToast] = useState('');
+  const [step, setStep] = useState<Step>(1), [open, setOpen] = useState(true), [found, setFound] = useState<{ name: string; at: Pt; out: boolean } | null>(null), panel = useRef<HTMLDivElement>(null), body = useRef<HTMLDivElement>(null);
   const tag = useRef({ k: '', t: 0 }); const hist = useRef<Plot[]>([]), drag = useRef(false);
   const zone = useMemo(() => site ? pairs(site.zone) : [], [site]);
   const design: Design | null = res?.designs.find(d => d.id === pick) ?? res?.designs[0] ?? null, klass = design?.klass ?? (res?.high ? 'high' : 'low');
@@ -33,7 +35,7 @@ export function App() {
   useEffect(() => {
     let s: Scene | null = null, off = false; ask.current = client();
     (async () => {
-      try { const [d] = await Promise.all([load(), Promise.race([document.fonts.load('600 40px "Instrument Sans Variable"').catch(() => 0), new Promise(r => setTimeout(r, 1500))])]); if (off) return; s = new Scene(host.current!, d); sc.current = s; const h = decode(location.hash), p = h?.p ?? make(EXAMPLES[0].pts); if (h) { setUse(h.use); setSize(h.size); } sessionStorage.removeItem('r'); setSite(d); setPlot(p); s.focus(p.pts, 60, false, 1); }
+      try { const [d] = await Promise.all([load(), Promise.race([document.fonts.load('600 40px "Instrument Sans Variable"').catch(() => 0), new Promise(r => setTimeout(r, 1500))])]); if (off) return; s = new Scene(host.current!, d); sc.current = s; s.cover = () => { const b = panel.current?.getBoundingClientRect(); return !b ? [0, 0] : b.width > innerWidth * .8 ? [0, innerHeight - b.top + 50] : [b.right, 0]; }; const h = decode(location.hash), p = h?.p ?? make(EXAMPLES[0].pts); if (h) { setUse(h.use); setSize(h.size); } sessionStorage.removeItem('r'); setSite(d); setPlot(p); setTimeout(() => { s?.size(); s?.focus(p.pts, 60, false, 1); }); }
       catch (e) { setFail(/WebGL/i.test(String(e)) ? 'This browser has 3D graphics (WebGL) switched off. Turn on hardware acceleration and reload.' : String((e as Error).message ?? e)); }
     })(); return () => { off = true; s?.dispose(); };
   }, []);
@@ -48,18 +50,22 @@ export function App() {
   useEffect(() => { const s = sc.current; if (!s) return; const on = !draw && !!res; s.setEnvelope(on ? res!.env[klass] : null, show.env); s.setDesign(on ? design : null, use, show.des, rule); }, [res, design, klass, show, draw, rule]);
   useEffect(() => { const s = sc.current; setCut(null); if (!s) return; if (!rule || !CUTS.includes(rule) || !input || !res || draw) { s.setCut(null); return; } let live = true; ask.current!({ t: 'cut', input, k: klass, rule }, r => { if (live && r) { s.setCut(r); setCut(r.volume); } }); return () => { live = false; }; }, [rule, res, klass, draw]);
 
+  useEffect(() => { sc.current?.size(); }, [open, !draw, !plot]);
+  const go = (n: Step) => { if (found) home(); setStep(n); setOpen(true); setSel(null); setRule(null); body.current?.scrollTo(0, 0); };
+
   // overlay handles follow the camera without re-rendering React
-  const place = useCallback(() => { const s = sc.current, o = ov.current; if (!s || !o) return; for (const el of o.children as unknown as HTMLElement[]) { const p = s.screen([+el.dataset.x!, +el.dataset.y!]); const L = +(el.dataset.l ?? 0), b = L && s.screen([+el.dataset.bx!, +el.dataset.by!]), a = L && s.screen([+el.dataset.ax!, +el.dataset.ay!]); if (a && b && Math.hypot(a.x - b.x, a.y - b.y) < 44) p.vis = false; el.style.transform = `translate(${p.x}px,${p.y}px)`; el.style.visibility = p.vis ? 'visible' : 'hidden'; } }, []);
+  const place = useCallback(() => { const s = sc.current, o = ov.current; if (!s || !o) return; document.getElementById('needle')?.style.setProperty('transform', `rotate(${s.heading().toFixed(1)}deg)`); for (const el of o.children as unknown as HTMLElement[]) { const p = s.screen([+el.dataset.x!, +el.dataset.y!]); const L = +(el.dataset.l ?? 0), b = L && s.screen([+el.dataset.bx!, +el.dataset.by!]), a = L && s.screen([+el.dataset.ax!, +el.dataset.ay!]); if (a && b && Math.hypot(a.x - b.x, a.y - b.y) < 44) p.vis = false; el.style.transform = `translate(${p.x}px,${p.y}px)`; el.style.visibility = p.vis ? 'visible' : 'hidden'; } }, []);
   useEffect(() => { if (sc.current) sc.current.onFrame = place; place(); });
   const say = (m: string) => { setToast(m); setTimeout(() => setToast(t => t === m ? '' : t), 3500); };
   const keep = (p: Plot | null) => { if (p) hist.current.push(p); if (hist.current.length > 50) hist.current.shift(); };
   const commit = (p: Plot) => { keep(plot); tag.current.k = ''; setPlot(p); };
   const undo = () => { const p = hist.current.pop(); tag.current.k = ''; if (p) { setPlot(p); setSel(null); } };
-  const startDraw = () => { setDraw([]); setCur(null); setSel(null); setRule(null); setPlan(true); setTab(null); sc.current?.tilt(true); };
+  const home = () => { setFound(null); setPlan(false); if (plot) sc.current?.focus(plot.pts, design?.height ?? 60); };
+  const startDraw = () => { setFound(null); setDraw([]); setCur(null); setSel(null); setRule(null); setPlan(true); setStep(1); setOpen(true); sc.current?.tilt(true); };
   const cancel = () => { setDraw(null); setCur(null); setPlan(false); sc.current?.tilt(false); };
   const close = (r: Ring) => { if (r.length < 3) { say('A plot needs at least three corners.'); return; } if (selfIntersects(r)) { say('The outline would cross itself. Undo the last corner or move it.'); return; } let c = ringArea(r) < 0 ? [...r].reverse() : r; const st = streetsNear(c), o = onRoad(c, st), t = o && !o.through ? trimToRoads(c, st) : null; if (o && t && Math.abs(ringArea(t)) > 80) { c = t; say(`Trimmed ${n0(o.area)} m² that lay on ${o.name}.`); } commit(make(c)); setDraw(null); setCur(null); setPlan(false); sc.current?.focus(c, 60); };
   useEffect(() => {
-    const k = (e: KeyboardEvent) => { if ((e.target as HTMLElement).matches?.('input')) return; if (draw) { if (e.key === 'Escape') cancel(); if (e.key === 'Enter') close(draw); if (e.key === 'Backspace' || (e.key === 'z' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); setDraw(draw.slice(0, -1)); } } else if (e.key === 'z' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); undo(); } else if (e.key === 'Escape') { setSel(null); setRule(null); } };
+    const k = (e: KeyboardEvent) => { if ((e.target as HTMLElement).matches?.('input')) return; if (draw) { if (e.key === 'Escape') cancel(); if (e.key === 'Enter') close(draw); if (e.key === 'Backspace' || (e.key === 'z' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); setDraw(draw.slice(0, -1)); } } else if (e.key === 'z' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); undo(); } else if (e.key === 'Escape') { setSel(null); setRule(null); if (found) home(); } };
     addEventListener('keydown', k); return () => removeEventListener('keydown', k);
   });
   const down = useRef<[number, number] | null>(null);
@@ -85,35 +91,47 @@ export function App() {
   const A = draw ? Math.abs(ringArea(cur && draw.length > 1 ? [...draw, cur] : draw)) : 0;
   const roads = plot?.edges.flatMap((e, i) => e.kind === 'road' ? [i] : []) ?? [];
   const near = useMemo(() => plot && site && !roads.length ? nearestRoad(plot.pts) : null, [plot, site]);
-  const names = useMemo(() => { const m = new Map<string, Pt>(); for (const r of site?.roads ?? []) if (r.n && !r.b && r.k !== 'service' && !m.has(r.n)) { const c = pairs(r.c), q = c[c.length >> 1]; if (Math.abs(q[0]) < 1000 && Math.abs(q[1]) < 1250) m.set(r.n, q); } return m; }, [site]);
-  const find = (v: string) => { const g = v.match(/^\s*(-?\d+\.\d+)[,\s]+(-?\d+\.\d+)\s*$/); let p: Pt | undefined = names.get(v); if (g) { const a = +g[1], b = +g[2], lat = Math.min(a, b), lon = Math.max(a, b); p = toLocal(lat, lon); if (Math.hypot(...p) > 2000) return say('That point is outside the area covered here.'); } if (!p) return false; setPlan(true); setSel(null); sc.current?.goto(p); return true; };
+  const list = useMemo(() => site ? places(site) : [], [site]);
+  const visit = (name: string, at: Pt, out = !inside(at, [zone])) => { setPlan(true); setSel(null); setFound({ name, at, out }); sc.current?.goto(at); };
+
+  const problem = !plot ? null : bad ? <section><h2>Cannot study this plot</h2><p className="warn">{bad}</p>{road && <p><button className="btn" onClick={trim}>Trim to the road edge</button></p>}{road && <p className="dim">The road edge is estimated from the map. If you know the road is narrower, set its width in the list of sides.</p>}<button className="btn" onClick={undo} disabled={!hist.current.length}>Undo last change</button></section>
+        : !roads.length ? <section><h2>Which side faces the road?</h2><p className="warn">No side of this plot touches a mapped public road, and the rules depend on it.</p>{near && <><p>The closest is <b>{near.name}</b>, {n0(near.gap)} m from the {n1(dist(pts[near.i], pts[(near.i + 1) % pts.length]))} m side.</p><button className="btn" onClick={() => { setEdge(near.i, { kind: 'road', width: near.width, name: near.name, est: true, set: true }); setSel(near.i); }}>Use that side as the road front</button></>}<p className="dim" style={{ marginTop: 10 }}>Or select any side in the list of sides and set it to Road.</p></section>
+        : null;
 
   if (fail) return <div className="fatal"><h1>Could not start</h1><p>{fail}</p><button className="btn" onClick={() => location.reload()}>Try again</button></div>;
   return <div className={'app' + (draw ? ' drawing' : '')}>
     <div className="stage" ref={host} onPointerDown={e => down.current = [e.clientX, e.clientY]} onPointerUp={up} onPointerMove={e => { if (draw) setCur(snap(e)); }}>
       <div className="ov" ref={ov}>
+        {found && !draw && <i data-x={found.at[0]} data-y={found.at[1]}><button className={'here' + (found.out ? ' out' : '')} onClick={startDraw} disabled={found.out}>{found.out ? 'Outside the zone' : 'Draw a plot here'}</button></i>}
         {draw ? <>{draw.map((p, i) => <i key={i} data-x={p[0]} data-y={p[1]}><b className={'dot' + (i === 0 && draw.length > 2 ? ' first' : '')} /></i>)}
           {cur && draw.length > 0 && <i data-x={(cur[0] + draw[draw.length - 1][0]) / 2} data-y={(cur[1] + draw[draw.length - 1][1]) / 2}><span className="len live">{n1(dist(cur, draw[draw.length - 1]))} m</span></i>}</>
-          : pts.map((p, i) => { const q = pts[(i + 1) % pts.length], e = plot!.edges[i]; return [
+          : step === 1 && pts.map((p, i) => { const q = pts[(i + 1) % pts.length], e = plot!.edges[i]; return [
             <i key={'v' + i} data-x={p[0]} data-y={p[1]}><button className="hdl" aria-label={`Corner ${i + 1}. Drag to move, double-click to remove.`} title="Drag to move. Double-click to remove." onPointerDown={grab(i, false)} onDoubleClick={() => remove(i)} /></i>,
-            <i key={'m' + i} data-l={sel === i ? 0 : 1} data-ax={p[0]} data-ay={p[1]} data-bx={q[0]} data-by={q[1]} data-x={(p[0] + q[0]) / 2} data-y={(p[1] + q[1]) / 2}><button className={`len ${e.kind}${sel === i ? ' on' : ''}`} onClick={() => { setSel(i); setTab('left'); }} title="Click to say what this side faces">{n1(dist(p, q))} m</button></i>,
+            <i key={'m' + i} data-l={sel === i ? 0 : 1} data-ax={p[0]} data-ay={p[1]} data-bx={q[0]} data-by={q[1]} data-x={(p[0] + q[0]) / 2} data-y={(p[1] + q[1]) / 2}><button className={`len ${e.kind}${sel === i ? ' on' : ''}`} onClick={() => { setSel(i); setOpen(true); }} title="Click to say what this side faces">{n1(dist(p, q))} m</button></i>,
             sel === i && <i key={'a' + i} data-x={p[0] * .7 + q[0] * .3} data-y={p[1] * .7 + q[1] * .3}><button className="hdl add" aria-label="Drag to add a corner" title="Drag to add a corner" onPointerDown={grab(i, true)} /></i>]; })}
       </div>
       {!site && <div className="load"><b />Loading 14,000 buildings around Saphan Khwai…</div>}
     </div>
 
-    <header><h1>Plot Study</h1><p>Bangkok zone Y.9-10, Phaya Thai</p></header>
     <div className="tools" role="toolbar" aria-label="View">
-      {draw ? <><span className="msg">{draw.length === 0 ? 'Click the first corner of the plot' : draw.length < 3 ? 'Click the next corner. Hold Shift for 45° angles.' : `${n0(A)} m². Click the first corner or press Enter to finish.`}</span><button onClick={() => setDraw(draw.slice(0, -1))} disabled={!draw.length}>Undo</button><button className="hot" onClick={() => close(draw)} disabled={draw.length < 3}>Finish</button><button onClick={cancel}>Cancel</button></>
-        : <><button className="hot" onClick={startDraw} disabled={!site}>Draw a plot</button><button aria-pressed={plan} onClick={() => { setPlan(!plan); sc.current?.tilt(!plan); }}>{plan ? '3D view' : 'Map view'}</button><button aria-pressed={show.env} onClick={() => setShow({ ...show, env: !show.env })}>Allowed space</button><button aria-pressed={show.des} onClick={() => setShow({ ...show, des: !show.des })}>Design</button><button onClick={() => plot && sc.current?.focus(pts, design?.height ?? 40, plan)}>Centre</button><button onClick={share}>Copy link</button><button onClick={undo} disabled={!hist.current.length} title="Ctrl+Z">Undo</button></>}
+      {draw ? <><span className="msg">{draw.length === 0 ? 'Click the first corner of the plot. Drag to move the map.' : draw.length < 3 ? 'Click the next corner. Hold Shift for 45° angles.' : `${n0(A)} m². Click the first corner or press Enter to finish.`}</span><button onClick={() => setDraw(draw.slice(0, -1))} disabled={!draw.length}>Undo</button><button className="hot" onClick={() => close(draw)} disabled={draw.length < 3}>Finish</button><button onClick={cancel}>Cancel</button></>
+        : <><button className="hot" onClick={startDraw} disabled={!site}>Draw a plot</button><button aria-pressed={plan} onClick={() => { setPlan(!plan); sc.current?.tilt(!plan); }}>{plan ? '3D view' : 'Map view'}</button><button className="wide" aria-pressed={show.env} onClick={() => setShow({ ...show, env: !show.env })}>Allowed space</button><button className="wide" aria-pressed={show.des} onClick={() => setShow({ ...show, des: !show.des })}>Design</button><button onClick={() => { setFound(null); if (plot) sc.current?.focus(pts, design?.height ?? 40, plan); }}>Centre</button><button className="wide" onClick={share}>Copy link</button><button onClick={undo} disabled={!hist.current.length} title="Ctrl+Z">Undo</button></>}
     </div>
     <div className="zoom"><button aria-label="Zoom in" onClick={() => sc.current?.zoom(.7)}>+</button><button aria-label="Zoom out" onClick={() => sc.current?.zoom(1.4)}>−</button></div>
-    {!draw && <nav className="mob"><button aria-pressed={tab === 'left'} onClick={() => setTab(tab === 'left' ? null : 'left')}>Plot</button><button aria-pressed={tab === 'right'} onClick={() => setTab(tab === 'right' ? null : 'right')}>Designs</button></nav>}
-
-    {!draw && plot && <aside className={'left' + (tab === 'left' ? ' open' : '')}>
-      <section className="find"><input list="rd" aria-label="Find a street or coordinates" placeholder="Find a street, or paste lat, long" onChange={e => names.has(e.target.value) && find(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') { const v = e.currentTarget.value, k = [...names.keys()].find(n => n.toLowerCase().includes(v.trim().toLowerCase())); if (find(v) === false) v.trim() && k ? find(k) : say('No street by that name in this area.'); } }} /><datalist id="rd">{[...names.keys()].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).map(n => <option key={n} value={n} />)}</datalist></section>
-      <section><h2>Building type</h2><div className="seg" role="radiogroup" aria-label="Building type">{(Object.keys(USES) as Use[]).map(u => <button key={u} role="radio" aria-checked={use === u} onClick={() => { setUse(u); setSize(SIZE[u][0]); }}>{u === 'condo' ? 'Condo' : USES[u].label}</button>)}</div>
-        {use !== 'office' && <label className="rng"><span>Average {use === 'condo' ? 'unit' : 'room'} <b>{size} m²</b></span><input type="range" min={SIZE[use][1]} max={SIZE[use][2]} value={size} onChange={e => setSize(+e.target.value)} />{use === 'condo' && <small>{size >= 60 ? 'Units of 60 m² or more need one car space each.' : 'Under 60 m², parking follows floor area instead of units.'}</small>}</label>}</section>
+    {!draw && !found && !problem && res && res.designs.length > 1 && <div className={'picks' + (open ? '' : ' low')} role="group" aria-label="Designs for this plot"><span>{res.designs.length} designs</span>{res.designs.map(x => <button key={x.id} aria-label={x.name} title={`${x.name}, ${n0(x.gfa)} m²`} aria-pressed={design?.id === x.id} onClick={e => { setPick(x.id); if (!show.des) setShow({ ...show, des: true }); e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'center' }); }}>{x.name.split(' ')[0]}</button>)}</div>}
+    <Compass sc={sc} hide={!!draw} plan={plan} />
+    {!draw && plot && <div className={'panel' + (open ? '' : ' shut')} ref={panel}>
+      <header><h1>Plot Study</h1><p>Bangkok zone Y.9-10, Phaya Thai</p><button className="fold" aria-expanded={open} aria-label={open ? 'Shrink the panel' : 'Open the panel'} onClick={() => setOpen(!open)} /></header>
+      <nav className="steps" aria-label="Steps">{STEPS.map((x, i) => <button key={x} aria-current={step === i + 1 ? 'step' : undefined} className={step > i + 1 ? 'done' : ''} onClick={() => go(i + 1 as Step)}><i>{step > i + 1 ? '✓' : i + 1}</i>{x}</button>)}</nav>
+      {!open && problem && <button className="mobwarn" onClick={() => setOpen(true)}>{bad || 'No side of this plot faces a mapped public road.'} <u>Show</u></button>}
+      <div className="body" ref={body}>
+        {step === 2 && <section><h2>Building type</h2><div className="seg" role="radiogroup" aria-label="Building type">{(Object.keys(USES) as Use[]).map(u => <button key={u} role="radio" aria-checked={use === u} onClick={() => { setUse(u); setSize(SIZE[u][0]); }}>{u === 'condo' ? 'Condo' : USES[u].label}</button>)}</div>
+        {use !== 'office' && <label className="rng"><span>Average {use === 'condo' ? 'unit' : 'room'} <b>{size} m²</b></span><input type="range" min={SIZE[use][1]} max={SIZE[use][2]} value={size} onChange={e => setSize(+e.target.value)} />{use === 'condo' && <small>{size >= 60 ? 'Units of 60 m² or more need one car space each.' : 'Under 60 m², parking follows floor area instead of units.'}</small>}</label>}</section>}
+        <div aria-live="polite">{problem}</div>
+        {step === 1 && <>
+      <section className="find"><h2>Find another plot</h2><Search list={list} from={pts[0]} done={!found} onGo={visit} />
+        {found ? <div className="found" role="status"><p><b>{found.name}</b>{found.out ? 'Outside zone Y.9-10, so the rules here do not apply.' : 'Now mark the corners of the plot on the map.'}</p>{!found.out && <button className="hot" onClick={startDraw}>Draw a plot here</button>}<button onClick={home}>Back to my plot</button></div>
+          : <><button className="own" onClick={startDraw}>Draw a plot on the map</button><p className="or">Or open an example</p><div className="ex">{EXAMPLES.map(x => <button key={x.name} onClick={() => { commit(make(x.pts)); setSel(null); setPlan(false); sc.current?.focus(x.pts, 60); }}><b>{x.name}</b><span>{x.note}</span></button>)}</div></>}</section>
       <section><h2>Plot</h2><p className="big">{n0(Math.abs(ringArea(pts)))} m²<small>{rai(Math.abs(ringArea(pts)))}</small></p>
         {cleared > 0 && <p className="dim">{cleared} existing building{cleared > 1 ? 's' : ''} on the plot treated as cleared.</p>}
         <ul className="sides">{plot.edges.map((e, i) => <li key={i} className={sel === i ? 'on' : ''}>
@@ -122,35 +140,78 @@ export function App() {
             {e.kind !== 'neighbour' && <label className="rng"><span>{e.kind === 'road' ? 'Road reserve width' : 'Canal width'} <span className="num"><input type="number" min={2} max={120} step={.5} value={e.width} onChange={x => width(i, +x.target.value)} /> m</span></span><input type="range" min={3} max={60} step={.5} value={Math.min(60, e.width)} onChange={x => width(i, +x.target.value)} />{e.kind === 'road' && <small>Setback {n1(roadSetback(e.width))} m under cl.50. {e.est ? 'Width is estimated from the map. Confirm it with the district office.' : 'Width set by you.'}</small>}</label>}
             {plot.hints[i] && <small>{plot.hints[i]}</small>}</div>}</li>)}</ul>
         {roads.length > 0 && !res?.high && res && <p className="note">No tower here: {res.frontage < 12 ? `one side must run at least 12 m along a public road; this has ${n1(res.frontage)} m.` : `the road must be at least 10 m wide; this one is ${res.row} m.`}</p>}</section>
-      <section><h2>Try another plot</h2><div className="ex">{EXAMPLES.map(x => <button key={x.name} onClick={() => { commit(make(x.pts)); setSel(null); setPlan(false); setTab(null); sc.current?.focus(x.pts, 60); }}><b>{x.name}</b><span>{x.note}</span></button>)}</div></section>
-      <section className="src"><details><summary>Sources and limits</summary><p>Rules: Bangkok Comprehensive Plan MR 2556 (zone Y.9), Ministerial Regulation 33, BMA Building Ordinance 2544. The 4th plan revision is still a draft and is not used.</p><p>Zone edge comes from the official BMA map. Buildings © OpenStreetMap contributors, Overture Maps, Microsoft, Google (ODbL). Untagged heights are estimated from Google Open Buildings 2.5D (CC BY 4.0), typically within about 2 m.</p><p>Not covered: airport height limits, soil, private easements and basement floors. A concept study, not a permit check.</p></details></section>
-    </aside>}
-
-    {!draw && plot && <aside className={'right' + (tab === 'right' ? ' open' : '')} aria-live="polite">
-      {bad ? <section><h2>Cannot study this plot</h2><p className="warn">{bad}</p>{road && <p><button className="btn" onClick={trim}>Trim to the road edge</button></p>}{road && <p className="dim">The road edge is estimated from the map. If you know the road is narrower, set its width in the list of sides.</p>}<button className="btn" onClick={undo} disabled={!hist.current.length}>Undo last change</button></section>
-        : !roads.length ? <section><h2>Which side faces the road?</h2><p className="warn">No side of this plot touches a mapped public road, and the rules depend on it.</p>{near && <><p>The closest is <b>{near.name}</b>, {n0(near.gap)} m from the {n1(dist(pts[near.i], pts[(near.i + 1) % pts.length]))} m side.</p><button className="btn" onClick={() => { setEdge(near.i, { kind: 'road', width: near.width, name: near.name, est: true, set: true }); setSel(near.i); }}>Use that side as the road front</button></>}<p className="dim" style={{ marginTop: 10 }}>Or select any side in the list on the left and set it to Road.</p></section>
-        : !res ? <section><p className="dim">Working it out…</p></section> : <Results {...{ res, design, use, size, rule, cut, klass, setRule }} onPick={d => { setPick(d.id); }} />}
-    </aside>}
-    {!draw && !tab && (bad || (plot && !roads.length)) && <button className="mobwarn" onClick={() => setTab('right')}>{bad || 'No side of this plot faces a mapped public road.'} <u>Show</u></button>}
+        </>}
+        {step > 1 && !problem && (!res ? <section><p className="dim">Working it out…</p></section> : <Results {...{ res, design, use, size, rule, cut, klass, setRule, step }} onPick={d => setPick(d.id)} />)}
+        {step !== 2 && <section className="src"><details><summary>Sources and limits</summary><p>Rules: Bangkok Comprehensive Plan MR 2556 (zone Y.9), Ministerial Regulation 33, BMA Building Ordinance 2544. The 4th plan revision is still a draft and is not used.</p><p>Zone edge comes from the official BMA map. Buildings © OpenStreetMap contributors, Overture Maps, Microsoft, Google (ODbL). Untagged heights are estimated from Google Open Buildings 2.5D (CC BY 4.0), typically within about 2 m.</p><p>Not covered: airport height limits, soil, private easements and basement floors. A concept study, not a permit check.</p></details></section>}
+      </div>
+      <footer>{step > 1 && <button onClick={() => go(step - 1 as Step)}>Back</button>}{step === 1 ? <button className="go" disabled={!!problem} onClick={() => go(2)}>Choose a building</button> : step === 2 ? <button className="go" disabled={!!problem || !design} onClick={() => go(3)}>See the rules</button> : <button className="go" onClick={share}>Copy link to this plot</button>}</footer>
+    </div>}
     {toast && <div className="toast" role="status">{toast}</div>}
   </div>;
 }
 
-function Results({ res, design: d, use, size, rule, cut, klass, setRule, onPick }: { res: Result; design: Design | null; use: Use; size: number; rule: RuleId | null; cut: number | null; klass: 'low' | 'high'; setRule: (r: RuleId | null) => void; onPick: (d: Design) => void }) {
+function Results({ res, design: d, use, size, rule, cut, klass, setRule, step, onPick }: { step: Step; res: Result; design: Design | null; use: Use; size: number; rule: RuleId | null; cut: number | null; klass: 'low' | 'high'; setRule: (r: RuleId | null) => void; onPick: (d: Design) => void }) {
   const env = res.env[klass];
-  return <>
+  if (step === 2) return <>
     <section><h2>Designs that fit</h2>
       {res.designs.length === 0 && <p className="warn">No building worth putting up fits this plot under these rules.</p>}
-      <div className="cards">{res.designs.map(x => <button key={x.id} aria-pressed={d?.id === x.id} onClick={() => onPick(x)}><b>{x.name}</b><span>{x.floors} floors, {n1(x.height)} m</span><strong>{n0(x.gfa)} m²</strong><i style={{ width: `${Math.min(100, x.gfa / res.maxGfa * 100)}%` }} /></button>)}</div>
+      <div className="cards">{res.designs.map(x => <button key={x.id} aria-pressed={d?.id === x.id} onClick={() => onPick(x)}><Mass d={x} /><b>{x.name}</b><span>{x.floors} floors, {n1(x.height)} m</span><strong>{n0(x.gfa)} m²</strong><i style={{ width: `${Math.min(100, x.gfa / res.maxGfa * 100)}%` }} /></button>)}</div>
       {res.rejected.length > 0 && <details className="rej" open={!res.designs.length || undefined}><summary>{res.rejected.length} option{res.rejected.length > 1 ? 's' : ''} ruled out</summary>{res.rejected.map((x, i) => <p key={i}><b>{x.name}.</b> {x.why}</p>)}</details>}</section>
-    {d && <><section><p className="blurb">{d.blurb}</p>
+    {d && <section><p className="blurb">{d.blurb}</p>
       <dl className="kpi"><div><dt>Floor area</dt><dd>{n0(d.gfa)}<small> m²</small></dd></div><div><dt>FAR used</dt><dd>{d.far.toFixed(2)}<small> of 7</small></dd></div>{use === 'office' ? <div><dt>Office space</dt><dd>{n0(d.usable * .78)}<small> m² net</small></dd></div> : <div><dt>{use === 'condo' ? 'Units' : 'Rooms'}</dt><dd>{n0(d.units)}<small> of {size} m²</small></dd></div>}<div><dt>Cars</dt><dd>{n0(d.cars)}</dd></div></dl>
-      <p className="limit"><b>What stops it growing</b>{d.limit.why}</p></section>
+      <p className="limit"><b>What stops it growing</b>{d.limit.why}</p></section>}
+  </>;
+  return <>
+    {!d ? <section><p className="warn">No building worth putting up fits this plot, so there is nothing to check.</p></section> : <>
+      <section><p className="pick"><Mass d={d} /><span><b>{d.name}</b>{n0(d.gfa)} m², {d.floors} floors, {n1(d.height)} m</span></p></section>
       <section><h2>Checks <span className="pill">{d.checks.filter(c => c.ok).length} of {d.checks.length} pass</span></h2><p className="dim">Select a rule to see it in the model.</p>
         <ul className="checks">{d.checks.map(c => <Row key={c.id} c={c} on={rule === c.id} cut={cut} klass={klass} far={env.farLevel} onClick={() => setRule(rule === c.id ? null : c.id)} />)}</ul></section>
       <section><h2>Floor areas</h2><Schedule d={d} use={use} /></section>
       <section><h2>Confirm before you rely on this</h2><ul className="todo"><li>Road width on the title deed or at the district office. It drives the height and setback rules.</li>{klass === 'high' && <li>That the {res.row} m width continues to another public road of the same width (MR33 cl.2).</li>}{((use !== 'office' && (d.units >= 80 || d.gfa >= 4000)) || (use === 'office' && (d.height >= 23 || d.gfa >= 10000))) && <li>An environmental impact assessment (EIA) is likely at this size.</li>}<li>Airport height limits for this site. We found no published figure either way.</li></ul></section></>}
   </>;
+}
+const far = (m: number) => m < 950 ? `${Math.max(10, Math.round(m / 10) * 10)} m` : `${(m / 1000).toFixed(1)} km`;
+/** The matching letters of a name, in bold. */
+function Bold({ s, at }: { s: string; at: [number, number][] }) { const on = new Array<boolean>(s.length).fill(false); at.forEach(([a, z]) => on.fill(true, a, z)); const o: { t: string; b: boolean }[] = []; for (let i = 0; i < s.length; i++) { const l = o[o.length - 1]; if (l && l.b === on[i]) l.t += s[i]; else o.push({ t: s[i], b: on[i] }); } return <>{o.map((x, i) => x.b ? <mark key={i}>{x.t}</mark> : x.t)}</>; }
+/** Search box that suggests streets and stations as you type. */
+function Search({ list, from, done, onGo }: { list: Place[]; from: Pt; done: boolean; onGo: (name: string, at: Pt, out?: boolean) => void }) {
+  const [q, setQ] = useState(''), [open, setOpen] = useState(false), [i, setI] = useState(-1), box = useRef<HTMLInputElement>(null);
+  useEffect(() => { if (done) setQ(''); }, [done]);
+  const g = q.match(/^\s*(-?\d+\.\d+)[,\s]+(-?\d+\.\d+)\s*$/), at = g && toLocal(Math.min(+g[1], +g[2]), Math.max(+g[1], +g[2])), near = !!at && Math.hypot(...at) <= 2000;
+  const hits = useMemo(() => open && !g ? suggest(list, q, from) : [], [list, q, from, open]);
+  const go = (name: string, p: Pt, out?: boolean) => { setQ(name); setOpen(false); setI(-1); box.current?.blur(); onGo(name, p, out); };
+  const pick = (k: number) => { if (at) { if (near) go(q.trim(), at); } else if (hits[k]) go(hits[k].place.name, hits[k].place.at, hits[k].place.out); };
+  const key = (e: React.KeyboardEvent) => { const n = at ? +near : hits.length; if (e.key === 'Enter') { e.preventDefault(); if (q.trim() || i >= 0) pick(Math.max(0, i)); } else if (e.key === 'Escape') { setOpen(false); setI(-1); } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && n) { e.preventDefault(); setOpen(true); setI(e.key === 'ArrowDown' ? (i + 1) % n : (i <= 0 ? n : i) - 1); } };
+  const row = (k: number, icon: string, a: React.ReactNode, b: React.ReactNode, f: () => void) => <li key={k} id={'sug' + k} role="option" aria-selected={i === k} onMouseEnter={() => setI(k)} onClick={f}><svg viewBox="0 0 24 24" aria-hidden="true"><path d={icon} /></svg><span>{a}<small>{b}</small></span></li>;
+  return <div className="search"><input ref={box} role="combobox" aria-expanded={open} aria-controls="sug" aria-autocomplete="list" aria-activedescendant={open && i >= 0 ? 'sug' + i : undefined} aria-label="Find a street, station or coordinates" placeholder="Search a street or station" autoComplete="off" spellCheck={false} enterKeyHint="search" value={q} onFocus={e => { setOpen(true); e.target.select(); }} onBlur={() => { setOpen(false); setI(-1); }} onChange={e => { setQ(e.target.value); setOpen(true); setI(-1); }} onKeyDown={key} />
+    {q && <button className="clr" aria-label="Clear search" onMouseDown={e => e.preventDefault()} onClick={() => { setQ(''); setI(-1); box.current?.focus(); setOpen(true); }}>×</button>}
+    {open && <div className="sug" onMouseDown={e => e.preventDefault()}>{!q.trim() && <p>Close to your plot</p>}
+      {at ? near ? <ul id="sug" role="listbox">{row(0, PIN, q.trim(), 'Go to these coordinates', () => pick(0))}</ul> : <p role="status">Those coordinates are outside the area covered here.</p>
+        : hits.length ? <ul id="sug" role="listbox">{hits.map((h, k) => row(k, h.place.station ? TRAIN : PIN, <Bold s={h.place.name} at={h.name} />, <>{h.place.th && h.place.th !== h.place.name && <span lang="th"><Bold s={h.place.th} at={h.th} /> · </span>}{h.place.out ? 'outside the zone' : far(h.away) + ' from your plot'}</>, () => pick(k)))}</ul>
+          : <p role="status">No street or station like “{q.trim()}” in this area.</p>}</div>}
+  </div>;
+}
+const PIN = 'M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7zm0 9.5A2.5 2.5 0 1 1 12 6.500a2.500 2.500 0 0 1 0 5z', TRAIN = 'M7 2h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3l2 3h-2.500l-2-3h-5l-2 3H5l2-3a3 3 0 0 1-3-3V5a3 3 0 0 1 3-3zm-1 4v5h12V6zm2.500 7.500a1.250 1.250 0 1 0 0 2.500 1.250 1.250 0 0 0 0-2.500zm7 0a1.250 1.250 0 1 0 0 2.500 1.250 1.250 0 0 0 0-2.500z';
+const STEPS = ['Site', 'Building', 'Rules']; type Step = 1 | 2 | 3;
+/** Side view of a design, drawn from its real floors. Parking is paler. */
+function Mass({ d }: { d: Design }) {
+  const fl = d.buildings.flatMap(b => b.floors), xs = fl.flatMap(f => f.poly.flatMap(r => r.map(p => p[0]))), a = Math.min(...xs), w = Math.max(...xs) - a, k = Math.min(96 / w, 52 / Math.max(48, d.height));
+  return <svg className="mass" viewBox="0 0 100 54" aria-hidden="true">{fl.flatMap((f, i) => f.poly.filter(r => ringArea(r) > 0).map((r, j) => { const x = r.map(p => p[0]), l = Math.min(...x), h = Math.max(...x); return <rect key={i + '-' + j} x={50 + (l - a - w / 2) * k} y={53 - f.z1 * k} width={(h - l) * k} height={Math.max(.8, (f.z1 - f.z0) * k - .5)} className={f.parking > f.area / 2 ? 'pk' : ''} />; }))}</svg>;
+}
+/** Turning the view: buttons, a compass, keys, and a hint until the view has been turned once. */
+function Compass({ sc, hide, plan }: { sc: React.RefObject<Scene | null>; hide: boolean; plan: boolean }) {
+  const [on, setOn] = useState(false), [tip, setTip] = useState(() => { try { return !localStorage.turned; } catch { return true; } });
+  const seen = () => { setTip(false); try { localStorage.turned = 1; } catch { /* private window */ } }, turn = (d: number) => { sc.current?.spin(d); seen(); };
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (hide || e.ctrlKey || e.metaKey || e.altKey || (e.target as HTMLElement).matches?.('input')) return; const d = e.key === 'q' || e.key === 'ArrowLeft' ? -30 : e.key === 'e' || e.key === 'ArrowRight' ? 30 : 0; if (d) { e.preventDefault(); turn(d); } };
+    addEventListener('keydown', k); return () => removeEventListener('keydown', k);
+  });
+  useEffect(() => { if (hide) sc.current?.orbit(false); }, [hide]);
+  if (hide) return null;
+  return <div className="view">
+    {tip && !plan && <p className="tip"><span className="mouse">Drag to turn the view. Right-drag to move, scroll to zoom.</span><span className="touch">Drag to turn. Two fingers to move and zoom.</span><button aria-label="Hide this tip" onClick={seen}>×</button></p>}
+    <div className="compass" role="toolbar" aria-label="Turn the view"><button aria-label="Turn left" title="Turn left (Q)" onClick={() => turn(-45)}>↺</button><button className="n" aria-label="Face north" title="Face north" onClick={() => turn(-(sc.current?.heading() ?? 0))}><i id="needle"><b>N</b></i></button><button aria-label="Turn right" title="Turn right (E)" onClick={() => turn(45)}>↻</button><button className="orb" aria-pressed={on} onClick={() => { const s = sc.current; if (!s) return; s.onHalt = () => setOn(false); s.orbit(!on); setOn(!on); seen(); }}>{on ? 'Stop' : 'Orbit'}</button></div>
+  </div>;
 }
 function Row({ c, on, cut, klass, far, onClick }: { c: Check; on: boolean; cut: number | null; klass: string; far: number | null; onClick: () => void }) {
   const r = RULES[c.id];
