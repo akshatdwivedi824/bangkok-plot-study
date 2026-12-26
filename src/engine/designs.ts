@@ -20,10 +20,10 @@ function shave(s: Site, p: MPoly, target: number): MPoly {
   let [lo, hi] = d === u ? b : a; for (let i = 0; i < 14; i++) { const m = (lo + hi) / 2; if (area(inter(p, halfPlane(d, m))) > target) hi = m; else lo = m; } return open(inter(p, halfPlane(d, lo)), 5);
 }
 
-/** Fill parking from the ground up. More parking means less usable floor, so iterate to a fixed point. */
+/** Fill parking from the ground up. Parking floors need no parking themselves, so take the smallest count that serves what is left. */
 function park(inp: Input, floors: Floor[], podium = 0): Building {
   const gfa = floors.reduce((s, f) => s + f.area, 0), height = floors.length ? floors[floors.length - 1].z1 : 0; let cars = 0;
-  for (let i = 0; i < 60; i++) { const c = carsFor(inp.use, gfa, height, Math.max(0, gfa - cars * PARK.m2PerCar), inp.unitSize); if (c === cars) break; cars = c > cars ? c : cars; if (c < cars) break; }
+  while (carsFor(inp.use, gfa, height, Math.max(0, gfa - cars * PARK.m2PerCar), inp.unitSize) > cars) cars++;
   let left = cars * PARK.m2PerCar;
   floors.forEach((f, i) => {
     f.parking = Math.min(left, i === 0 && podium > 1 ? f.area * .7 : f.area); left -= f.parking;
@@ -272,7 +272,7 @@ function stepped(s: Site, inp: Input): Design | string {
 
 export function design(s: Site, inp: Input): { designs: Design[]; rejected: Rejected[] } {
   const out: Design[] = [], rejected: Rejected[] = [], fail = (d: Design) => { const c = d.checks.find(c => !c.ok); rejected.push({ name: d.name, why: c?.id === 'parking' ? 'The parking it would need takes up the whole building.' : c ? `Fails “${c.id}”: needs ${c.need}, has ${c.got}.` : 'Nothing buildable is left after setbacks.' }); };
-  const thin = (d: Design) => inp.use === 'office' ? (d.usable < 150 ? 'it would hold under 150 m² of office' : '') : d.units < 4 ? `it would hold ${d.units === 0 ? 'no' : 'only ' + d.units} ${d.units === 1 ? USES[inp.use].unit.slice(0, -1) : USES[inp.use].unit}` : d.parking > d.gfa / 2 ? 'parking would fill more than half of it' : '';
+  const thin = (d: Design) => inp.use === 'office' && d.usable < 150 ? 'it would hold under 150 m² of office' : inp.use !== 'office' && d.units < 4 ? `it would hold ${d.units === 0 ? 'no' : 'only ' + d.units} ${d.units === 1 ? USES[inp.use].unit.slice(0, -1) : USES[inp.use].unit}` : d.parking > d.gfa / 2 ? 'parking would fill more than half of it' : '';
   const add = (name: string, d: Design | string | null) => { if (d && typeof d !== 'string' && d.ok && thin(d)) rejected.push({ name: d.name, why: `Legal, but not worth building: ${thin(d)}.` }); else if (!d) rejected.push({ name, why: 'No usable block fits inside the setbacks.' }); else if (typeof d === 'string') rejected.push({ name, why: d }); else if (d.ok) out.push(d); else fail(d); };
   if (!s.roads.length) return { designs: [], rejected: [{ name: 'All designs', why: 'No side of the plot faces a public road.' }] };
   if (highAllowed(s)) {

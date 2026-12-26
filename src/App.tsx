@@ -2,10 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Scene } from './scene'; import { client } from './client';
 import { detect, EXAMPLES, load, nearestRoad, pairs, redetect, streetsNear, toLocal, type SiteData } from './site';
 import { onRoad, trimToRoads, type Design, type Input, type Result } from './engine'; import { RULES, USES, roadSetback, type Edge, type RuleId, type Use } from './engine/rules';
-import { dist, ringArea, selfIntersects, type Pt, type Ring } from './engine/geom'; import type { Check } from './engine/check';
+import { dist, rai, ringArea, selfIntersects, type Pt, type Ring } from './engine/geom'; import type { Check } from './engine/check';
 
 const n0 = (v: number) => Math.round(v).toLocaleString('en-US'), n1 = (v: number) => v.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
-const rai = (m: number) => { const w = m / 4; return `${Math.floor(w / 400)}-${Math.floor(w % 400 / 100)}-${Math.round(w % 100)} rai`; };
 const CUTS: RuleId[] = ['roadSetback', 'boundary', 'plane', 'canal', 'splay'], KL = { road: 'Road', neighbour: 'Neighbour', canal: 'Canal' } as const, SIZE: Record<Use, [number, number, number]> = { condo: [35, 22, 120], hotel: [28, 18, 60], office: [100, 100, 100] };
 interface Plot { pts: Ring; edges: Edge[]; hints: (string | undefined)[] }
 const make = (pts: Ring): Plot => { const h = detect(pts); return { pts, edges: h.map(x => x.edge), hints: h.map(x => x.hint) }; };

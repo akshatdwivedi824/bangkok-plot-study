@@ -10,6 +10,8 @@ const to = (m: MPoly) => m.map(r => r.map(([x, y]) => ({ x, y })));
 const from = (m: { x: number; y: number }[][]): MPoly => m.filter(r => r.length > 2).map(r => r.map(p => [p.x, p.y] as Pt));
 
 export const ringArea = (r: Ring) => { let s = 0; for (let i = 0, j = r.length - 1; i < r.length; j = i++) s += r[j][0] * r[i][1] - r[i][0] * r[j][1]; return s / 2; };
+/** Thai land units, rai-ngan-wah. Rounded to whole wah first, so 100 wah always carries over to 1 ngan. */
+export const rai = (m: number) => { const w = Math.round(m / 4); return `${Math.floor(w / 400)}-${Math.floor(w % 400 / 100)}-${w % 100} rai`; };
 export const area = (m: MPoly) => m.reduce((s, r) => s + ringArea(r), 0);
 export const ccw = (r: Ring): Ring => ringArea(r) < 0 ? [...r].reverse() : r;
 export const union = (...ms: MPoly[]): MPoly => from(unionD(to(ms.flat()), NZ, P));
